@@ -20,7 +20,8 @@ import { getRestaurantConfig, getServiceStatus, toRestaurantInfo } from "./resta
  * the screen.
  */
 
-const MODEL = "claude-opus-5-5";
+// Haiku: fast and ~40× cheaper than Opus; ample for menu advice from data in the prompt.
+const MODEL = "claude-haiku-5-5";
 
 /** Static pages the assistant may send people to; menu categories are added per catalog. */
 const PAGES: Record<string, string> = {
@@ -171,14 +172,11 @@ export async function askAssistant(messages: z.output<typeof assistantMessages>)
     ? "In questo momento il locale è aperto e accetta ordini."
     : `In questo momento il locale è chiuso${status.nextOpeningAt ? ` (riapre il ${new Intl.DateTimeFormat("it-IT", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: info.timezone }).format(new Date(status.nextOpeningAt))})` : ""}: si può programmare l'ordine${status.schedulingEnabled ? "" : " (programmazione non attiva al momento)"}.`;
 
-  let response: Anthropic.Beta.Messages.BetaMessage;
+  let response: Anthropic.Messages.Message;
   try {
-    response = await anthropic().beta.messages.create({
+    response = await anthropic().messages.create({
       model: MODEL,
       max_tokens: 16000,
-      // Server-side fallback: a declined request is retried on a fallback model within the call.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
       system: [
         // Stable part (persona + menu) cached; the live opening state comes after the breakpoint.
         { type: "text", text: systemPrompt(catalog, info), cache_control: { type: "ephemeral" } },
@@ -211,7 +209,7 @@ export async function askAssistant(messages: z.output<typeof assistantMessages>)
       suggestions: ["Cosa mi consigli?", "Come si ordina?"],
     };
   }
-  const text = response.content.find((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === "text")?.text;
+  const text = response.content.find((b): b is Anthropic.Messages.TextBlock => b.type === "text")?.text;
   let parsed: z.output<typeof replySchema> | null = null;
   try {
     const result = replySchema.safeParse(JSON.parse(text ?? ""));
