@@ -433,3 +433,9 @@ html[data-app="pwa"] .pwa-hidden {
 html[data-app="pwa"] .pwa-block {
   display: block !important;
 }
+
+/* Installed app: no website footer, so the last dishes need room above the tab bar and the
+   "Vai al carrello" bar and Dim instead of ending up under them. */
+html[data-app="pwa"] main#contenuto {
+  padding-bottom: calc(var(--safe-bottom) + 240px);
+}

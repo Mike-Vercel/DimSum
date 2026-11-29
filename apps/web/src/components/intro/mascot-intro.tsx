@@ -178,7 +178,7 @@ export function MascotIntro() {
           data-k="skip"
           type="button"
           tabIndex={-1}
-          className="absolute right-4 bottom-[calc(var(--safe-bottom)+16px)] rounded-full bg-black/5 px-4 py-2 text-caption font-semibold text-[#6b635b] ring-1 ring-black/10"
+          className="absolute left-1/2 bottom-[calc(var(--safe-bottom)+16px)] -translate-x-1/2 rounded-full bg-black/5 px-4 py-2 text-caption font-semibold text-[#6b635b] ring-1 ring-black/10"
           suppressHydrationWarning
         >
           Salta
