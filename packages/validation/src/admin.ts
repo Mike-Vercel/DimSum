@@ -72,12 +72,26 @@ export const adminOrdersQuery = z.object({
 
 /* ---------------------------------------------------------------- catalog */
 
-export const categoryInput = z.object({
-  name: z.string().trim().min(2).max(60),
-  description: optionalText(300),
-  isVisible: z.boolean().default(true),
-  coverImageId: uuid.nullable().default(null),
-});
+const timeOfDay = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, { error: "Orario non valido (es. 18:30)." })
+  .nullable()
+  .default(null);
+
+export const categoryInput = z
+  .object({
+    name: z.string().trim().min(2).max(60),
+    description: optionalText(300),
+    isVisible: z.boolean().default(true),
+    coverImageId: uuid.nullable().default(null),
+    /** Orderable only in this daily window (e.g. dinner only); both null = all day. */
+    availableFrom: timeOfDay,
+    availableUntil: timeOfDay,
+  })
+  .refine((c) => (c.availableFrom === null) === (c.availableUntil === null), {
+    message: "Indica sia l'orario di inizio sia quello di fine.",
+    path: ["availableUntil"],
+  });
 
 export const reorderInput = z.object({
   ids: z.array(uuid).min(1).max(500),

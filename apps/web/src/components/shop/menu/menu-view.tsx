@@ -1,5 +1,7 @@
 "use client";
 
+import { useCategoryHours } from "../use-category-hours";
+import { cn } from "@/lib/cn";
 import { isAvailableNow } from "@dimsum/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CartPanel } from "@/components/cart/cart-panel";
@@ -103,6 +105,7 @@ export function MenuView() {
                 <div className="mb-4 flex items-baseline justify-between gap-3">
                   <h2 id={`h-${c.slug}`} className="text-title font-extrabold lg:text-headline">
                     {c.name}
+                    <CategoryHoursBadge categoryId={c.id} />
                   </h2>
                   <span className="text-caption text-fg-subtle">
                     {
@@ -155,5 +158,21 @@ export function MenuView() {
         </aside>
       </div>
     </div>
+  );
+}
+
+/** "Solo dalle 18:30 alle 23:00" next to a category served only at some hours. */
+function CategoryHoursBadge({ categoryId }: { categoryId: string }) {
+  const hours = useCategoryHours(categoryId);
+  if (!hours.label) return null;
+  return (
+    <span
+      className={cn(
+        "ml-2 inline-flex translate-y-[-3px] items-center rounded-full px-2.5 py-1 align-middle text-caption font-bold",
+        hours.open ? "bg-success-soft text-success" : "bg-warning-soft text-warning",
+      )}
+    >
+      Solo {hours.label}
+    </span>
   );
 }

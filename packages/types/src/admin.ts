@@ -325,6 +325,8 @@ export interface AdminCategoryDTO {
   isVisible: boolean;
   position: number;
   productIds: string[];
+  availableFrom: string | null;
+  availableUntil: string | null;
 }
 
 export interface AdminModifierGroupDTO {

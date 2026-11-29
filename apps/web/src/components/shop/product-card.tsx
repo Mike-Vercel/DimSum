@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { productAvailable, useNow } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { AddButton } from "./add-button";
+import { useCategoryHours } from "./use-category-hours";
 import { FavoriteButton } from "./favorite-button";
 import { FoodImage } from "./food-image";
 import { ProductBadges } from "./product-badges";
@@ -47,7 +48,9 @@ export function ProductRow({
   priority?: boolean;
 }) {
   const now = useNow();
-  const available = productAvailable(product, now);
+  const soldOut = !productAvailable(product, now);
+  const hours = useCategoryHours(product.categoryId);
+  const available = !soldOut && hours.open;
   return (
     <article
       className={cn(
@@ -65,8 +68,8 @@ export function ProductRow({
           imgClassName={available ? "group-hover:scale-[1.04]" : "grayscale"}
         />
         {!available ? (
-          <Badge tone="dark" className="absolute bottom-1.5 left-1/2 -translate-x-1/2">
-            Esaurito
+          <Badge tone="dark" className="absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap">
+            {soldOut ? "Esaurito" : hours.short}
           </Badge>
         ) : null}
       </div>
@@ -107,7 +110,9 @@ export function ProductTile({
   sizes?: string;
 }) {
   const now = useNow();
-  const available = productAvailable(product, now);
+  const soldOut = !productAvailable(product, now);
+  const hours = useCategoryHours(product.categoryId);
+  const available = !soldOut && hours.open;
   return (
     <article
       className={cn(
@@ -133,7 +138,7 @@ export function ProductTile({
         />
         {!available ? (
           <Badge tone="dark" size="md" className="absolute bottom-2 left-2">
-            Esaurito
+            {soldOut ? "Esaurito" : `Solo ${hours.short}`}
           </Badge>
         ) : bestseller ? (
           <Badge tone="solid" size="md" className="absolute bottom-2 left-2">

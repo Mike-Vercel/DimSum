@@ -402,6 +402,10 @@ model Category {
   description    String?
   position       Int           @default(0)
   isVisible      Boolean       @default(true)
+  /// Daily window "HH:mm" (restaurant time) when the category's dishes can be ordered, e.g. dinner
+  /// only; null = all day. A window may cross midnight (from > until).
+  availableFrom  String?
+  availableUntil String?
   /// Optional explicit cover; defaults to the first product photo.
   coverImageId   String?       @db.Uuid
   coverImage     ProductImage? @relation("CategoryCover", fields: [coverImageId], references: [id], onDelete: SetNull)

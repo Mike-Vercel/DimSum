@@ -90,6 +90,10 @@ function CategoryEditor({
   const [name, setName] = useState(category?.name ?? "");
   const [description, setDescription] = useState(category?.description ?? "");
   const [visible, setVisible] = useState(category?.isVisible ?? true);
+  // "Solo in certi orari" (e.g. dinner only): both times or none.
+  const [timed, setTimed] = useState(!!category?.availableFrom);
+  const [from, setFrom] = useState(category?.availableFrom ?? "18:30");
+  const [until, setUntil] = useState(category?.availableUntil ?? "23:00");
   const save = useMutation({
     mutationFn: () => {
       const input = {
@@ -97,6 +101,8 @@ function CategoryEditor({
         description: description.trim() || null,
         isVisible: visible,
         coverImageId: null,
+        availableFrom: timed ? from : null,
+        availableUntil: timed ? until : null,
       };
       return category
         ? api.admin.catalog.updateCategory(category.id, input)
@@ -163,6 +169,29 @@ function CategoryEditor({
         <label className="flex items-center justify-between rounded-xl bg-surface-2 px-4 py-3 text-body-sm font-medium">
           Visibile nel menu <Switch checked={visible} onCheckedChange={setVisible} />
         </label>
+        <div className="space-y-3 rounded-xl bg-surface-2 px-4 py-3">
+          <label className="flex items-center justify-between gap-3 text-body-sm font-medium">
+            <span>
+              Solo in certi orari
+              <span className="block text-caption font-normal text-fg-muted">Es. piatti fatti solo a cena</span>
+            </span>
+            <Switch checked={timed} onCheckedChange={setTimed} />
+          </label>
+          {timed ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Dalle">
+                {(p) => <Input {...p} type="time" value={from} onChange={(e) => setFrom(e.target.value)} />}
+              </Field>
+              <Field label="Alle">
+                {(p) => <Input {...p} type="time" value={until} onChange={(e) => setUntil(e.target.value)} />}
+              </Field>
+              <p className="col-span-2 text-caption text-fg-muted">
+                Fuori orario la categoria resta visibile con l&apos;orario indicato, ma i piatti non si possono
+                ordinare (si può però programmare l&apos;ordine per quell&apos;orario).
+              </p>
+            </div>
+          ) : null}
+        </div>
         {category && category.productIds.length > 0 ? (
           <p className="text-caption text-fg-muted">
             Per eliminarla sposta prima i suoi {category.productIds.length} prodotti.

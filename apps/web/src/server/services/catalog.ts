@@ -158,6 +158,8 @@ export async function getCatalog(): Promise<CatalogDTO> {
       description: c.description,
       image: toImageDTO(c.coverImage) ?? toImageDTO(c.products.find((p) => p.images[0])?.images[0]),
       productIds: c.products.map((p) => p.id),
+      availableFrom: c.availableFrom,
+      availableUntil: c.availableUntil,
     });
   }
 
@@ -196,6 +198,7 @@ export async function loadProductsForPricing(ids: string[]) {
       variants: true,
       images: { orderBy: { position: "asc" }, take: 1 },
       modifierGroups: { include: { group: { include: { modifiers: true } } } },
+      category: { select: { name: true, availableFrom: true, availableUntil: true } },
       comboItems: {
         orderBy: { position: "asc" },
         include: {

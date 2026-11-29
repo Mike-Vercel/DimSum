@@ -1,6 +1,5 @@
 import "server-only";
-import {
-  computeTotals,
+import { computeTotals,
   deliveryFeeFor,
   getAvailability,
   isAvailableNow,
@@ -12,8 +11,7 @@ import {
   type DeliveryZoneRule,
   type PricedProduct,
   type RouteInfo,
-  type Totals,
-} from "@dimsum/domain";
+  type Totals, dailyWindowLabel, isWithinDailyWindow } from "@dimsum/domain";
 import type {
   Allergen,
   CartIssueDTO,
@@ -130,6 +128,8 @@ export async function quoteCart(
 
   const priced: PricedLine[] = [];
   const display: CartQuoteDTO["lines"] = [];
+  // Categories with hours (e.g. dinner only) are checked at the time the order is for.
+  const orderTime = input.scheduledFor ? new Date(input.scheduledFor) : now;
   for (const line of input.lines) {
     const row = byId.get(line.productId);
     if (!row || !row.isVisible) {
@@ -164,8 +164,22 @@ export async function quoteCart(
     const mods = validateModifierSelection(product, line.modifiers);
     const unit = unitPrice(product, mods.resolved, variant.ok ? variant.variant : null);
     const lineTotal = unit * quantity;
-    let lineOk = available;
+    const servedNow = isWithinDailyWindow(
+      row.category.availableFrom,
+      row.category.availableUntil,
+      orderTime,
+      config.timezone,
+    );
+    let lineOk = available && servedNow;
 
+    if (available && !servedNow) {
+      issues.push({
+        lineId: line.lineId,
+        productId: row.id,
+        code: "UNAVAILABLE",
+        message: `${row.name} si può ordinare solo ${dailyWindowLabel(row.category.availableFrom, row.category.availableUntil)}: programma l'ordine per quell'orario.`,
+      });
+    }
     if (!available) {
       issues.push({
         lineId: line.lineId,

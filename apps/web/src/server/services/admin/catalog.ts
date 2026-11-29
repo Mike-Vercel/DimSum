@@ -100,6 +100,8 @@ export async function getAdminCatalog(): Promise<AdminCatalogDTO> {
       isVisible: c.isVisible,
       position: c.position,
       productIds: products.filter((p) => p.categoryId === c.id).map((p) => p.id),
+      availableFrom: c.availableFrom,
+      availableUntil: c.availableUntil,
     })),
     products: Object.fromEntries(products.map((p) => [p.id, toAdminProduct(p)])),
     modifierGroups: groups.map(toAdminGroup),
@@ -393,6 +395,8 @@ export async function saveCategory(
           description: input.description,
           isVisible: input.isVisible,
           coverImageId: input.coverImageId,
+          availableFrom: input.availableFrom,
+          availableUntil: input.availableUntil,
         },
       });
       await audit(
@@ -419,6 +423,8 @@ export async function saveCategory(
           description: input.description,
           isVisible: input.isVisible,
           coverImageId: input.coverImageId,
+          availableFrom: input.availableFrom,
+          availableUntil: input.availableUntil,
           position: (last._max.position ?? -1) + 1,
         },
       });

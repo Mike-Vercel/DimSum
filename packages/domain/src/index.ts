@@ -18,3 +18,4 @@ export * from "./permissions";
 export * from "./availability";
 export * from "./support";
 export * from "./scheduling";
+export * from "./category-hours";

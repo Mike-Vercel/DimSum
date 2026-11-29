@@ -124,6 +124,9 @@ export interface CategoryDTO {
   description: string | null;
   image: ImageDTO | null;
   productIds: string[];
+  /** Daily window "HH:mm" (restaurant time), e.g. dinner only; null = all day. */
+  availableFrom: string | null;
+  availableUntil: string | null;
 }
 
 export interface CatalogDTO {

@@ -24,6 +24,7 @@ import { useAddToCart } from "@/lib/use-add-to-cart";
 import { AllergenList } from "../allergen-list";
 import { FavoriteButton } from "../favorite-button";
 import { FoodImage } from "../food-image";
+import { useCategoryHours } from "../use-category-hours";
 import { ProductBadges } from "../product-badges";
 
 function toPriced(p: ProductDTO): PricedProduct {
@@ -79,7 +80,10 @@ export function ProductDetail({
   const [quantity, setQuantity] = useState(1);
   const [showErrors, setShowErrors] = useState(false);
 
-  const available = productAvailable(product, now);
+  const soldOut = !productAvailable(product, now);
+  const hours = useCategoryHours(product.categoryId);
+  // Sold out, or a category served only at some hours (e.g. dinner) outside them.
+  const available = !soldOut && hours.open;
   const selections = Object.entries(selected)
     .filter(([, q]) => q > 0)
     .map(([modifierId, q]) => ({ modifierId, quantity: q }));
@@ -137,7 +141,11 @@ export function ProductDetail({
           <div className="absolute inset-x-6 bottom-3">
             <Badge tone="glass" size="md">
               <Clock aria-hidden />
-              {product.availableAgainAt ? "Torna disponibile a breve" : "Esaurito per oggi"}
+              {!soldOut
+                ? `Si ordina solo ${hours.label}`
+                : product.availableAgainAt
+                  ? "Torna disponibile a breve"
+                  : "Esaurito per oggi"}
             </Badge>
           </div>
         ) : null}
@@ -338,6 +346,8 @@ export function ProductDetail({
                   Aggiungi {quantity > 1 ? quantity : ""} <span aria-hidden>•</span>{" "}
                   {formatEuro(unit * quantity)}
                 </>
+              ) : !soldOut && hours.label ? (
+                `Disponibile ${hours.label}`
               ) : (
                 "Non disponibile"
               )}
