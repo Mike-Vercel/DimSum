@@ -107,7 +107,9 @@ export function ShopHeader() {
     const header = ref.current;
     if (!header) return;
     const root = document.documentElement;
-    const update = () => root.style.setProperty("--shop-header-h", `${header.offsetHeight}px`);
+    // Exact (sub-pixel) height, rounded down: a rounded-up value left a hairline gap.
+    const update = () =>
+      root.style.setProperty("--shop-header-h", `${Math.floor(header.getBoundingClientRect().height)}px`);
     update();
     const observer = new ResizeObserver(update);
     observer.observe(header);
@@ -122,7 +124,7 @@ export function ShopHeader() {
       ref={ref}
       className={cn(
         // Phones: a solid bar (no see-through blur under the status bar); desktop keeps the glass.
-        "sticky top-0 z-40 border-b border-line/60 bg-canvas pt-safe",
+        "sticky top-0 z-40 bg-canvas pt-safe lg:border-b lg:border-line/60",
       )}
     >
       {/* Mobile */}

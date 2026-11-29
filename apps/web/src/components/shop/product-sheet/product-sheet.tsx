@@ -25,7 +25,7 @@ export function ProductSheet({
       <RadixDialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
         <RadixDialog.Portal>
           <RadixDialog.Overlay className="fixed inset-0 z-50 bg-overlay backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
-          <RadixDialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(90dvh,900px)] w-[min(560px,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl bg-canvas shadow-lg outline-none data-[state=open]:animate-fade-in">
+          <RadixDialog.Content className="fixed top-1/2 left-1/2 z-50 h-[min(560px,86dvh)] w-[min(880px,calc(100%-3rem))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-3xl bg-canvas shadow-lg outline-none data-[state=open]:animate-fade-in">
             <RadixDialog.Title className="sr-only">{product?.name ?? "Prodotto"}</RadixDialog.Title>
             <RadixDialog.Description className="sr-only">Dettaglio prodotto</RadixDialog.Description>
             <RadixDialog.Close
@@ -34,11 +34,10 @@ export function ProductSheet({
             >
               <X className="size-5" />
             </RadixDialog.Close>
-            <div className="min-h-0 flex-1 overflow-y-auto pt-3">
-              {product ? (
-                <ProductDetail key={product.id} product={product} bestseller={bestseller} onAdded={onClose} />
-              ) : null}
-            </div>
+            {/* Photo left, details right: the whole dish in one screen, no scrollbar. */}
+            {product ? (
+              <ProductDetail key={product.id} product={product} bestseller={bestseller} onAdded={onClose} layout="split" />
+            ) : null}
           </RadixDialog.Content>
         </RadixDialog.Portal>
       </RadixDialog.Root>
