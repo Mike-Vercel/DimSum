@@ -24,7 +24,7 @@ import { db, type Prisma } from "../../db";
 import { notFound } from "../../errors";
 import { addressLine, etaOf, stateOf } from "../orders/queries";
 import { computeServiceStatus, loadLiveLoad, loadRestaurantConfig } from "../restaurant";
-import { ensureOwnerRider, listRiders } from "./riders";
+import { ensureOwnerRiders, listRiders } from "./riders";
 
 export const adminOrderInclude = {
   items: {
@@ -188,7 +188,7 @@ export async function getKitchenBoard(now = new Date()): Promise<KitchenBoardDTO
       include: adminOrderInclude,
       orderBy: [{ receivedAt: "asc" }, { placedAt: "asc" }],
     }),
-    ensureOwnerRider().then(() => listRiders(now)),
+    ensureOwnerRiders().then(() => listRiders(now)),
   ]);
   return {
     orders: rows.map((o) =>

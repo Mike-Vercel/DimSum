@@ -318,7 +318,7 @@ export const riderInput = z.object({
 export const staffInput = z.object({
   name: personName,
   email,
-  role: z.enum(["STAFF", "ADMIN"]),
+  role: z.enum(["STAFF", "ADMIN", "SUPER_ADMIN"]),
   /** Omitted = the person receives an invitation to choose it. */
   password: z.string().min(10, { error: "Almeno 10 caratteri." }).max(128).optional(),
 });

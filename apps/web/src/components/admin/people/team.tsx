@@ -24,16 +24,17 @@ const ROLE_LABEL: Record<Role, string> = {
   RIDER: "Rider",
   CUSTOMER: "Cliente",
 };
-const ROLE_HINT: Record<"STAFF" | "ADMIN", string> = {
+export const ROLE_HINT: Record<"STAFF" | "ADMIN" | "SUPER_ADMIN", string> = {
   STAFF: "Cucina, ordini, disponibilità del menu, rider e assistenza.",
   ADMIN: "Tutto, tranne la gestione del team: menu, prezzi, zone, orari, coupon, statistiche, rimborsi.",
+  SUPER_ADMIN: "Tutto, compresa la gestione del team: come il proprietario. Può anche consegnare (Consegno io).",
 };
 
 function NewMember({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"STAFF" | "ADMIN">("STAFF");
+  const [role, setRole] = useState<"STAFF" | "ADMIN" | "SUPER_ADMIN">("STAFF");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const create = useMutation({
     mutationFn: () => {
@@ -81,6 +82,7 @@ function NewMember({ open, onClose }: { open: boolean; onClose: () => void }) {
           options={[
             { value: "STAFF", label: "Staff" },
             { value: "ADMIN", label: "Amministratore" },
+            { value: "SUPER_ADMIN", label: "Titolare" },
           ]}
         />
         <p className="text-caption text-fg-muted">{ROLE_HINT[role]}</p>

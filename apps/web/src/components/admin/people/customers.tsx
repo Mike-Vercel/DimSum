@@ -3,13 +3,16 @@
 import { formatEuro } from "@dimsum/domain";
 import type { AdminCustomerDetailDTO, AdminCustomerListItemDTO, Paginated } from "@dimsum/types";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowLeft, Mail, Phone, Search } from "lucide-react";
+import { ArrowLeft, Mail, Phone, Search, UserPlus } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useDeferredValue, useState } from "react";
+import { Dialog } from "@/components/ui/dialog";
+import { toast } from "@/components/ui/toaster";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { formatLongDate, formatOrderDate } from "@/lib/dates";
 import { AdminPage, CollectionBadge, KeyValue, OrderStatusBadge, Panel, StatTile } from "../ui";
 
@@ -102,9 +105,11 @@ export function CustomersList({
 export function CustomerDetail({
   customer,
   timeZone,
+  canManageTeam = false,
 }: {
   customer: AdminCustomerDetailDTO;
   timeZone: string;
+  canManageTeam?: boolean;
 }) {
   return (
     <div className="mx-auto w-full max-w-[1400px] px-4 pt-5 pb-16 lg:px-8 lg:pt-8">
@@ -115,7 +120,10 @@ export function CustomerDetail({
         <ArrowLeft className="size-4" /> Clienti
       </Link>
       <header className="mb-6">
-        <h1 className="text-display font-extrabold">{customer.name}</h1>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h1 className="text-display font-extrabold">{customer.name}</h1>
+          {canManageTeam ? <PromoteToTeam customerId={customer.id} name={customer.name} /> : null}
+        </div>
         <p className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-body-sm text-fg-muted">
           <a href={`mailto:${customer.email}`} className="inline-flex items-center gap-1.5 hover:text-fg">
             <Mail className="size-4" /> {customer.email}
@@ -195,5 +203,73 @@ export function CustomerDetail({
         </div>
       </div>
     </div>
+  );
+}
+
+const PROMOTE_ROLES = [
+  { value: "SUPER_ADMIN", label: "Titolare", hint: "Tutto, compresa la gestione del team: come il proprietario." },
+  { value: "ADMIN", label: "Amministratore", hint: "Tutto tranne il team: menu, prezzi, zone, orari, coupon, statistiche." },
+  { value: "STAFF", label: "Staff", hint: "Cucina, ordini, disponibilità del menu, rider e assistenza." },
+] as const;
+
+/**
+ * A customer who already signed up (e.g. the owner) joins the team with a role. Same account and
+ * password; they are signed out once so the new role applies, then sign in again.
+ */
+function PromoteToTeam({ customerId, name }: { customerId: string; name: string }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [role, setRole] = useState<(typeof PROMOTE_ROLES)[number]["value"]>("SUPER_ADMIN");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api.admin.customers.promote(customerId, role);
+      toast.success(`${name} ora è nel team`, {
+        description: "Al prossimo accesso entra con il nuovo ruolo.",
+      });
+      router.push("/admin/team");
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Operazione non riuscita.");
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button variant="secondary" onClick={() => setOpen(true)}>
+        <UserPlus className="size-4" /> Aggiungi al team
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Aggiungi ${name} al team`}
+        description="Stesso account e stessa password: cambia solo il ruolo."
+        size="sm"
+        footer={
+          <Button block loading={busy} onClick={() => void submit()}>
+            Conferma
+          </Button>
+        }
+      >
+        <div className="space-y-2 px-5 pb-4 sm:px-6" role="radiogroup" aria-label="Ruolo">
+          {PROMOTE_ROLES.map((r) => (
+            <button
+              key={r.value}
+              type="button"
+              role="radio"
+              aria-checked={role === r.value}
+              onClick={() => setRole(r.value)}
+              className={
+                "flex w-full flex-col items-start rounded-2xl px-4 py-3 text-left ring-1 transition-colors " +
+                (role === r.value ? "bg-brand-soft ring-brand" : "bg-surface ring-line hover:bg-surface-2")
+              }
+            >
+              <span className="font-bold">{r.label}</span>
+              <span className="text-caption text-fg-muted">{r.hint}</span>
+            </button>
+          ))}
+        </div>
+      </Dialog>
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { can } from "@dimsum/domain";
 import { notFound } from "next/navigation";
 import { CustomerDetail } from "@/components/admin/people/customers";
 import { isAppError } from "@/server/errors";
@@ -11,7 +12,7 @@ import { getRestaurantConfig } from "@/server/services/restaurant";
 export const metadata: Metadata = { title: "Cliente" };
 
 async function Content({ params }: { params: Promise<{ id: string }> }) {
-  await requireStaffPage("/admin/clienti", "customers:read");
+  const viewer = await requireStaffPage("/admin/clienti", "customers:read");
   const { id } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) notFound();
   const [customer, config] = await Promise.all([
@@ -21,7 +22,13 @@ async function Content({ params }: { params: Promise<{ id: string }> }) {
     }),
     getRestaurantConfig(),
   ]);
-  return <CustomerDetail customer={customer} timeZone={config.timezone} />;
+  return (
+    <CustomerDetail
+      customer={customer}
+      timeZone={config.timezone}
+      canManageTeam={can(viewer.role, "staff:manage")}
+    />
+  );
 }
 
 export default function CustomerPage({ params }: PageProps<"/admin/clienti/[id]">) {

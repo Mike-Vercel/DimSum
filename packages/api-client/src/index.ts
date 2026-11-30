@@ -429,6 +429,9 @@ export function createApiClient(options: ApiClientOptions) {
         list: (q?: string, cursor?: string) =>
           request<Paginated<AdminCustomerListItemDTO>>("GET", `/admin/customers${qs({ q, cursor })}`),
         get: (id: string) => request<AdminCustomerDetailDTO>("GET", `/admin/customers/${id}`),
+        /** The customer joins the team with this role (titolari only). */
+        promote: (id: string, role: "STAFF" | "ADMIN" | "SUPER_ADMIN") =>
+          request<{ ok: true }>("POST", `/admin/customers/${id}/promote`, { role }),
       },
       analytics: (range: "today" | "7d" | "30d" | "custom", from?: string, to?: string) =>
         request<AnalyticsDTO>("GET", `/admin/analytics${qs({ range, from, to })}`),

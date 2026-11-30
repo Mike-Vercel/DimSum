@@ -15,40 +15,52 @@ const STALE_MS = 3 * 60_000;
 const ACTIVE_DELIVERY = ["ASSIGNED", "TO_RESTAURANT", "AT_RESTAURANT", "PICKED_UP", "ON_THE_WAY"] as const;
 
 /**
- * The owner delivers in person when needed: a rider profile linked to the owner's account (the
- * account keeps its role), so the owner can be chosen in "Assegna rider" like any rider.
+ * The owners (every "Titolare") deliver in person when needed: each gets a rider profile linked to
+ * their account (the account keeps its role), so they can be chosen in "Assegna rider" — the one
+ * using the kitchen sees it as "Consegno io".
  */
-export async function ensureOwnerRider(): Promise<string | null> {
-  const owner = await db.user.findFirst({
-    where: { role: "SUPER_ADMIN", disabledAt: null, deletedAt: null },
+export async function ensureOwnerRiders(): Promise<void> {
+  const owners = await db.user.findMany({
+    where: { role: "SUPER_ADMIN", disabledAt: null, deletedAt: null, rider: null },
+    select: { id: true, name: true, phone: true },
+  });
+  for (const owner of owners) {
+    await db.rider
+      .create({
+        data: {
+          userId: owner.id,
+          displayName: owner.name.trim().split(/\s+/)[0] || "Titolare",
+          phone: owner.phone,
+          isActive: true,
+          availability: "AVAILABLE",
+        },
+      })
+      .catch(() => undefined); // created meanwhile by a concurrent request
+  }
+}
+
+/** The owner who delivers: `preferUserId` (e.g. who accepted the order) if a titolare, else the first. */
+export async function ensureOwnerRider(preferUserId?: string | null): Promise<string | null> {
+  await ensureOwnerRiders();
+  const owners = await db.user.findMany({
+    where: { role: "SUPER_ADMIN", disabledAt: null, deletedAt: null, rider: { isNot: null } },
     orderBy: { createdAt: "asc" },
-    select: { id: true, name: true, phone: true, rider: { select: { id: true } } },
+    select: { id: true, rider: { select: { id: true } } },
   });
-  if (!owner) return null;
-  if (owner.rider) return owner.rider.id;
-  const rider = await db.rider.create({
-    data: {
-      userId: owner.id,
-      displayName: owner.name.trim().split(/\s+/)[0] || "Titolare",
-      phone: owner.phone,
-      isActive: true,
-      availability: "AVAILABLE",
-    },
-    select: { id: true },
-  });
-  return rider.id;
+  const chosen = owners.find((o) => o.id === preferUserId) ?? owners[0];
+  return chosen?.rider?.id ?? null;
 }
 
 /**
- * Nobody else delivers (no active rider account): a delivery accepted by the kitchen goes to the
- * owner straight away, without asking.
+ * Nobody else delivers (no active rider account): a delivery accepted by the kitchen goes to an
+ * owner straight away, without asking — the one who accepted it when that is a titolare.
  */
-export async function ownerRiderIfAlone(): Promise<string | null> {
+export async function ownerRiderIfAlone(preferUserId?: string | null): Promise<string | null> {
   const others = await db.rider.count({
     where: { isActive: true, user: { role: "RIDER", disabledAt: null, deletedAt: null } },
   });
   if (others > 0) return null;
-  return ensureOwnerRider();
+  return ensureOwnerRider(preferUserId);
 }
 
 /** Riders with live state for dispatch: who is free, who is busy and where (only during deliveries). */

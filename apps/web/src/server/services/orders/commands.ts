@@ -220,7 +220,7 @@ async function executeCommand(orderId: string, command: OrderCommand, ctx: Comma
     if (command.type === "CONFIRM" && order.fulfillmentType === "DELIVERY" && !riderId) {
       // No rider accounts at all: the owner delivers, assigned automatically.
       const { ownerRiderIfAlone } = await import("../admin/riders");
-      const owner = await ownerRiderIfAlone();
+      const owner = await ownerRiderIfAlone(ctx.userId);
       if (owner)
         await runOrderCommand(
           order.id,

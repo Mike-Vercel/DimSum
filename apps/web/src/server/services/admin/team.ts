@@ -215,6 +215,37 @@ export async function updateStaff(
 
 /* ---------------------------------------------------------------- audit */
 
+/**
+ * A customer who already signed up joins the team (e.g. the restaurant owner as "Titolare"): same
+ * account, new role, effective at once (existing sessions end so the new role applies).
+ */
+export async function promoteCustomer(
+  userId: string,
+  role: "STAFF" | "ADMIN" | "SUPER_ADMIN",
+  actor: Viewer,
+): Promise<void> {
+  await db.$transaction(async (tx) => {
+    const user = await tx.user.findFirst({
+      where: { id: userId, role: "CUSTOMER", deletedAt: null },
+      select: { id: true, email: true, name: true },
+    });
+    if (!user) throw new AppError("NOT_FOUND", "Cliente non trovato.");
+    await tx.user.update({ where: { id: userId }, data: { role } });
+    await tx.session.deleteMany({ where: { userId } });
+    await audit(
+      {
+        actor,
+        action: "staff.promoted",
+        entityType: "User",
+        entityId: userId,
+        before: { role: "CUSTOMER" },
+        after: { role, email: user.email, name: user.name },
+      },
+      tx,
+    );
+  });
+}
+
 export async function listAudit(query: {
   entityType?: string;
   entityId?: string;

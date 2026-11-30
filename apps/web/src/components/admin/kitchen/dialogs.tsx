@@ -7,6 +7,7 @@ import { Chip } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
+import { useSession } from "@/lib/auth-client";
 import { cn } from "@/lib/cn";
 
 function clockOf(iso: string, timeZone: string) {
@@ -228,6 +229,7 @@ export function RiderPicker({
   onClose: () => void;
   onAssign: (riderId: string) => void;
 }) {
+  const myUserId = useSession().data?.user.id ?? null;
   // Riders first by availability; the owner ("Consegno io") is always offered too.
   const sorted = riders
     .filter((r) => r.isActive)
@@ -264,7 +266,7 @@ export function RiderPicker({
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">
                   {r.isOwner ? `${r.name} · titolare` : r.name}
-                  {r.isOwner ? (
+                  {r.isOwner && r.userId === myUserId ? (
                     <span className="ml-2 rounded-full bg-brand-soft px-2 py-0.5 text-micro font-bold text-brand-ink">
                       Consegno io
                     </span>
