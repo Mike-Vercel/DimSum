@@ -116,7 +116,8 @@ test("il titolare consegna di persona: niente \"Consegnato al rider\"", async ({
   await kitchen.getByRole("button", { name: /^Accetta · pronto alle/ }).click();
   await ticket.getByRole("button", { name: "Pronto" }).click();
   await ticket.getByRole("button", { name: /Assegna rider/ }).click();
-  await kitchen.getByRole("button", { name: /Consegno io/ }).click();
+  // The kitchen tablet (staff) sees the owner as "Nome · titolare"; "Consegno io" is shown to the titolare.
+  await kitchen.getByRole("button", { name: /titolare/ }).first().click();
 
   // Straight out for delivery: the next (and only) step is "delivered".
   await expect(ticket.getByRole("button", { name: "Segna come consegnato" })).toBeVisible();
