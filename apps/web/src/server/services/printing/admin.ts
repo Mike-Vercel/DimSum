@@ -42,7 +42,13 @@ function agentState(agent: PrintAgent, live: boolean, now: Date): PrintAgentDTO[
   return "offline";
 }
 
-function toAgentDTO(a: PrintAgent, live: boolean, now: Date): PrintAgentDTO {
+function toAgentDTO(
+  a: PrintAgent,
+  live: boolean,
+  now: Date,
+  printers: Pick<Printer, "name" | "host" | "port">[] = [],
+): PrintAgentDTO {
+  const found = Array.isArray(a.discovered) ? (a.discovered as { host: string; port: number }[]) : [];
   return {
     id: a.id,
     name: a.name,
@@ -54,6 +60,13 @@ function toAgentDTO(a: PrintAgent, live: boolean, now: Date): PrintAgentDTO {
     hostname: a.hostname,
     platform: a.platform,
     createdAt: a.createdAt.toISOString(),
+    discovered: found.map((d) => ({
+      host: d.host,
+      port: d.port,
+      printerName: printers.find((p) => p.host === d.host && p.port === d.port)?.name ?? null,
+    })),
+    discoveredAt: a.discoveredAt?.toISOString() ?? null,
+    scanning: !!a.scanRequestedAt && (!a.discoveredAt || a.scanRequestedAt > a.discoveredAt),
   };
 }
 
@@ -148,7 +161,7 @@ export async function getPrintingOverview(now = new Date()): Promise<PrintingOve
     jobCounts(now),
   ]);
   return {
-    agents: agents.map((a) => toAgentDTO(a, service.live, now)),
+    agents: agents.map((a) => toAgentDTO(a, service.live, now, printers)),
     printers: printers.map((p) => toPrinterDTO(p, counts.get(p.id) ?? { pending: 0, failed: 0 })),
     jobs: jobs.map(toJobDTO),
     models: PRINTER_MODELS.map((m) => ({
@@ -208,6 +221,16 @@ export async function renewPrintAgentKey(id: string, actor: Viewer): Promise<Pri
   });
   await audit({ actor, action: "printing.agent_key_renewed", entityType: "PrintAgent", entityId: id });
   return { agent: toAgentDTO(agent, true, new Date()), token: key.token };
+}
+
+/** Asks the print computer to search the network for printers (result within seconds). */
+export async function scanForPrinters(id: string, actor: Viewer): Promise<void> {
+  await db.printAgent.update({
+    where: { id },
+    data: { scanRequestedAt: new Date(), wakeUntil: new Date(Date.now() + 15 * 60_000) },
+  });
+  await audit({ actor, action: "printing.agent_scan", entityType: "PrintAgent", entityId: id });
+  await nudgeAgents([id]);
 }
 
 /** Disconnects a print computer: its key stops working, its printers wait for another one. */

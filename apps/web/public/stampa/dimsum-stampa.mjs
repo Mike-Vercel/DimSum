@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = "dimsum-stampa.mjs";
 const TASK_NAME = "DIMSUM Stampa";
@@ -474,6 +474,9 @@ class Service {
     this.flushing = null;
     this.flushTimer = null;
     this.wakeLoop = null;
+    /** Network search result not yet delivered to DIMSUM. */
+    this.discovery = null;
+    this.scanning = false;
   }
 
   async call(body, timeoutMs) {
@@ -534,15 +537,19 @@ class Service {
         hostname: os.hostname().slice(0, 120),
         platform: `${os.type()} ${os.release()} · Node ${process.versions.node}`.slice(0, 80),
         startedAt: this.startedAt,
+        scanning: this.scanning || undefined,
       },
       statuses,
       results: this.store.outbox.slice(0, 100),
+      ...(this.discovery ? { discovered: this.discovery } : {}),
       ...extra,
     };
   }
 
   absorb(sent, response) {
     this.store.ack(response.acked);
+    if (sent.discovered && this.discovery === sent.discovered) this.discovery = null;
+    if (response.scan) void this.searchNetwork();
     for (const s of sent.statuses) {
       const current = this.statuses.get(s.printerId);
       if (current && current.status === s.status && current.detail === s.detail) current.dirty = false;
@@ -589,7 +596,7 @@ class Service {
   async flush() {
     if (this.flushing) return this.flushing;
     const sent = this.body({ claim: false, wait: false });
-    if (sent.results.length === 0 && sent.statuses.length === 0) return;
+    if (sent.results.length === 0 && sent.statuses.length === 0 && !sent.discovered) return;
     this.flushing = this.call(sent, SHORT_TIMEOUT_MS)
       .then((res) => {
         this.absorb(sent, { ...res, jobs: [] });
@@ -662,6 +669,27 @@ class Service {
     this.flushSoon();
   }
 
+  /** Finds the printers on the restaurant network and tells DIMSUM (shown in "Aggiungi stampante"). */
+  async searchNetwork() {
+    if (this.scanning || this.stopping) return;
+    this.scanning = true;
+    try {
+      const printers = await findPrinters(this.config);
+      this.discovery = { printers: printers.slice(0, 64) };
+      log(
+        "INFO",
+        printers.length
+          ? `Stampanti trovate in rete: ${printers.map((p) => `${p.host}:${p.port}`).join(", ")}`
+          : "Nessuna stampante trovata in rete (porta 9100).",
+      );
+      this.flushSoon();
+    } catch (error) {
+      log("WARN", `Ricerca stampanti non riuscita: ${error.message}`);
+    } finally {
+      this.scanning = false;
+    }
+  }
+
   async probeOne(printer) {
     if (this.stopping || this.busy.has(printer.id)) return;
     const status = await probePrinter(printer).catch(() => null);
@@ -675,10 +703,13 @@ class Service {
 
   async syncLoop() {
     let failures = 0;
+    let quickEmptyStreak = 0;
     while (!this.stopping) {
       if (this.mode === "standby") await this.probeAll();
       // The first call never waits: printers and waiting tickets arrive at once.
-      const sent = this.body({ claim: true, wait: this.mode === "live" && this.lastSync !== null });
+      const first = this.lastSync === null;
+      const sent = this.body({ claim: true, wait: this.mode === "live" && !first });
+      const startedCall = Date.now();
       let response;
       try {
         response = await this.call(sent, sent.wait ? LONG_POLL_TIMEOUT_MS : SHORT_TIMEOUT_MS);
@@ -703,7 +734,18 @@ class Service {
       if (failures > 0) log("INFO", "Di nuovo collegato a DIMSUM.");
       failures = 0;
       this.absorb(sent, response);
-      const delay = response.next?.delayMs ?? 0;
+      // Just installed: look for the printers on the network right away.
+      if (first) void this.searchNetwork();
+      let delay = response.next?.delayMs ?? 0;
+      // Never ask again and again without a pause: one quick empty answer can be a wake-up (search,
+      // new printer), two in a row mean there is nothing to wait for.
+      const quickEmpty =
+        !response.jobs?.length &&
+        (response.waited === undefined ? Date.now() - startedCall < 1_500 : !response.waited) &&
+        !sent.discovered &&
+        !response.scan;
+      quickEmptyStreak = quickEmpty ? quickEmptyStreak + 1 : 0;
+      if (quickEmptyStreak >= 2) delay = Math.max(delay, 3_000);
       if (delay > 0) await this.pause(delay);
     }
   }
@@ -858,6 +900,7 @@ export function isNewer(candidate, current) {
  */
 async function supervise() {
   let quickCrashes = 0;
+  let alreadyRunning = 0;
   let stopping = false;
   let child = null;
   const stop = () => {
@@ -868,13 +911,23 @@ async function supervise() {
   process.on("SIGTERM", stop);
   while (!stopping) {
     const started = Date.now();
-    child = spawn(process.execPath, [SCRIPT, "servizio"], { stdio: "inherit", windowsHide: true });
+    child = spawn(process.execPath, [SCRIPT, "servizio"], {
+      stdio: "inherit",
+      windowsHide: true,
+      env: { ...process.env, DIMSUM_STAMPA_SUPERVISOR: String(process.pid) },
+    });
     const code = await new Promise((resolve) => child.once("exit", (c) => resolve(c ?? 0)));
     if (stopping) break;
     if (code === EXIT_ALREADY_RUNNING) {
-      console.error("DIMSUM Stampa è già in esecuzione: chiudo questa copia.");
-      process.exit(0);
+      // Right after a reinstall the previous copy may still be closing: wait a little for it.
+      if (++alreadyRunning > 6) {
+        console.error("DIMSUM Stampa è già in esecuzione: chiudo questa copia.");
+        process.exit(0);
+      }
+      await sleep(5_000);
+      continue;
     }
+    alreadyRunning = 0;
     if (code === EXIT_UPDATED) {
       quickCrashes = 0;
       continue;
@@ -906,6 +959,23 @@ function xmlEscape(s) {
     /[<>&'"]/g,
     (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" })[c],
   );
+}
+
+/** Double-click helpers in the installation folder (no command line needed). */
+function writeShortcuts(dir, script) {
+  const crlf = (lines) => lines.join("\r\n") + "\r\n";
+  try {
+    fs.writeFileSync(
+      path.join(dir, "Cerca stampanti.cmd"),
+      crlf(["@echo off", `"${process.execPath}" "${script}" cerca`, "pause"]),
+    );
+    fs.writeFileSync(
+      path.join(dir, "Stato stampanti.url"),
+      crlf(["[InternetShortcut]", `URL=http://localhost:${DEFAULT_STATUS_PORT}/`]),
+    );
+  } catch {
+    /* helpers only */
+  }
 }
 
 async function installWindows(dir, script) {
@@ -1014,6 +1084,11 @@ async function install(args) {
     mode: 0o600,
   });
 
+  if (process.platform === "win32") writeShortcuts(dir, script);
+  if (args.includes("--senza-avvio-automatico")) {
+    console.log(`Installato in ${dir} (senza avvio automatico): avvia con  node "${script}" avvia`);
+    return;
+  }
   if (process.platform === "win32") await installWindows(dir, script);
   else if (process.platform === "linux") await installLinux(dir, script);
   else {
@@ -1150,40 +1225,68 @@ async function diagnosePrint(host, port) {
   );
 }
 
-/** Looks for printers on the local networks (port 9100 open). */
-async function scan(port = 9100) {
+/** Private networks of this computer (192.168.x, 10.x, 172.16–31.x), as "a.b.c" prefixes. */
+export function localSubnets() {
   const subnets = new Set();
   for (const list of Object.values(os.networkInterfaces()))
-    for (const a of list ?? [])
-      if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254."))
-        subnets.add(a.address.split(".").slice(0, 3).join("."));
-  if (subnets.size === 0) {
-    console.log("Nessuna rete trovata: il computer è collegato?");
+    for (const a of list ?? []) {
+      if (a.family !== "IPv4" && a.family !== 4) continue;
+      if (a.internal) continue;
+      const [x, y] = a.address.split(".").map(Number);
+      const lan = x === 10 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y <= 31);
+      if (lan) subnets.add(a.address.split(".").slice(0, 3).join("."));
+    }
+  return [...subnets].slice(0, 4);
+}
+
+/**
+ * Hosts with the printer port open. Only a connection is opened and closed: nothing is sent, so
+ * other devices (office printers too) are never disturbed.
+ */
+export async function scanHosts(hosts, ports = [9100], timeoutMs = 400) {
+  const targets = hosts.flatMap((host) => ports.map((port) => ({ host, port })));
+  const found = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(64, targets.length) }, async () => {
+      while (next < targets.length) {
+        const t = targets[next++];
+        try {
+          const socket = await connectOnce(t.host, t.port, timeoutMs);
+          await closeSocket(socket);
+          found.push(t);
+        } catch {
+          /* nothing there */
+        }
+      }
+    }),
+  );
+  const ip = (h) => h.split(".").reduce((n, x) => n * 256 + Number(x), 0);
+  return found.sort((a, b) => ip(a.host) - ip(b.host) || a.port - b.port);
+}
+
+/** Targets: the configured ones ("192.168.1" = whole network, or single addresses), else this computer's networks. */
+function scanTargets(config = {}) {
+  const items = Array.isArray(config.scanTargets) && config.scanTargets.length ? config.scanTargets : localSubnets();
+  return items.flatMap((t) => (/^\d+\.\d+\.\d+$/.test(t) ? Array.from({ length: 254 }, (_, i) => `${t}.${i + 1}`) : [t]));
+}
+
+export async function findPrinters(config = {}) {
+  const ports = Array.isArray(config.scanPorts) && config.scanPorts.length ? config.scanPorts : [9100];
+  return scanHosts(scanTargets(config), ports);
+}
+
+/** Looks for printers on the local networks (port 9100 open). */
+async function scan(port = 9100) {
+  const subnets = localSubnets();
+  if (subnets.length === 0) {
+    console.log("Nessuna rete locale trovata: il computer è collegato?");
     return;
   }
-  for (const subnet of subnets) {
-    console.log(`Cerco stampanti in ${subnet}.0/24 (porta ${port})…`);
-    const hosts = Array.from({ length: 254 }, (_, i) => `${subnet}.${i + 1}`);
-    const found = [];
-    let next = 0;
-    await Promise.all(
-      Array.from({ length: 64 }, async () => {
-        while (next < hosts.length) {
-          const host = hosts[next++];
-          try {
-            const socket = await connectOnce(host, port, 400);
-            await closeSocket(socket);
-            found.push(host);
-          } catch {
-            /* nothing there */
-          }
-        }
-      }),
-    );
-    found.sort((a, b) => Number(a.split(".")[3]) - Number(b.split(".")[3]));
-    if (found.length === 0) console.log("  nessuna stampante trovata.");
-    for (const host of found) console.log(`  ${host}:${port}  stampante di rete`);
-  }
+  console.log(`Cerco stampanti in ${subnets.map((x) => `${x}.0/24`).join(", ")} (porta ${port})…`);
+  const found = await findPrinters({ scanPorts: [port] });
+  if (found.length === 0) console.log("  nessuna stampante trovata.");
+  for (const f of found) console.log(`  ${f.host}:${f.port}  stampante di rete`);
   console.log("");
   console.log("Per sapere se è la stampante delle comande:  node dimsum-stampa.mjs stato <IP>");
   console.log("(oppure stampa il foglio di stato: pulsantino sul retro della stampante, premuto 3 secondi).");
@@ -1221,6 +1324,17 @@ async function runService() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   process.on("unhandledRejection", (error) => log("ERROR", `Errore imprevisto: ${error?.stack ?? error}`));
+  // Started by the supervisor: if it is stopped (Windows ends the task), stop too, never orphaned.
+  const supervisor = Number(process.env.DIMSUM_STAMPA_SUPERVISOR);
+  if (supervisor) {
+    setInterval(() => {
+      try {
+        process.kill(supervisor, 0);
+      } catch {
+        void stop();
+      }
+    }, 3_000).unref();
+  }
   await service.start();
 }
 

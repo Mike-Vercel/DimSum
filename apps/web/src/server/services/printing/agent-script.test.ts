@@ -16,6 +16,7 @@ const {
   printTcp,
   probePrinter,
   processIdMatcher,
+  scanHosts,
   takeStatusByte,
 } = agent;
 
@@ -133,6 +134,14 @@ describe("print service: network printer", () => {
   it("reads the printer state for monitoring", async () => {
     fake = await startFakePrinter({ status: { s1: 0x12, s2: 0x12, s3: 0x12, s4: 0x1e } });
     expect(await probePrinter(printer(fake.port))).toMatchObject({ status: "PAPER_LOW" });
+    expect(fake.printed().length).toBe(0);
+  });
+
+  it("finds printers on the network without sending them anything", async () => {
+    fake = await startFakePrinter();
+    const found = await scanHosts(["127.0.0.1"], [fake.port, 1]);
+    expect(found).toEqual([{ host: "127.0.0.1", port: fake.port }]);
+    expect(fake.connections()).toBe(1);
     expect(fake.printed().length).toBe(0);
   });
 

@@ -117,6 +117,8 @@ test.describe("Stampa delle comande", () => {
         server: ORIGIN,
         token: created.token,
         statusPort: 47000 + Math.floor(Math.random() * 900),
+        scanTargets: ["127.0.0.1"],
+        scanPorts: [fake.port],
       }),
     );
     agent = spawn(process.execPath, [SCRIPT, "servizio"], {
@@ -136,6 +138,16 @@ test.describe("Stampa delle comande", () => {
         return `${a?.state}/${p?.status}`;
       })
       .toBe("online/ONLINE");
+
+    // Right after installation the computer finds the printers on the network by itself.
+    await expect
+      .poll(async () => {
+        const o = await ok<{ agents: { id: string; discovered: { host: string; port: number }[] }[] }>(
+          await request.get("/api/v1/admin/printing"),
+        );
+        return o.agents.find((a) => a.id === created.agent.id)?.discovered.map((d) => `${d.host}:${d.port}`);
+      })
+      .toContain(`127.0.0.1:${fake.port}`);
 
     await ok(await request.post(`/api/v1/admin/printing/printers/${printer.id}/test`, { headers: json }));
     await expect.poll(printed).toContain("STAMPA DI PROVA");

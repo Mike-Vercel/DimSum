@@ -557,6 +557,11 @@ export interface PrintAgentDTO {
   hostname: string | null;
   platform: string | null;
   createdAt: ISODateString;
+  /** Network printers found by the last search (port 9100 open). */
+  discovered: { host: string; port: number; printerName: string | null }[];
+  discoveredAt: ISODateString | null;
+  /** A search was asked and its result has not arrived yet. */
+  scanning: boolean;
 }
 
 /** Shown once, when a print computer is added or its key is renewed. */

@@ -368,6 +368,8 @@ export function createApiClient(options: ApiClientOptions) {
           request<{ ok: true }>("PATCH", `/admin/printing/agents/${id}`, { name }),
         renewAgentKey: (id: string) => request<PrintAgentKeyDTO>("POST", `/admin/printing/agents/${id}/key`),
         removeAgent: (id: string) => request<{ ok: true }>("DELETE", `/admin/printing/agents/${id}`),
+        /** The print computer searches the restaurant network for printers. */
+        scan: (id: string) => request<{ ok: true }>("POST", `/admin/printing/agents/${id}/scan`),
         createPrinter: (input: z.input<typeof printerInput>) =>
           request<PrinterDTO>("POST", "/admin/printing/printers", input),
         updatePrinter: (id: string, input: z.input<typeof printerInput>) =>

@@ -36,7 +36,9 @@ const TRANSPORT_LABEL: Record<Transport, string> = {
 const selectClass =
   "h-12 w-full rounded-md bg-surface px-3.5 text-body text-fg ring-1 ring-line ring-inset focus:outline-none focus:ring-2 focus:ring-ink-900 dark:focus:ring-white";
 
-function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO): Input {
+type Prefill = { agentId: string; host: string; port: number };
+
+function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO, prefill?: Prefill): Input {
   if (printer)
     return {
       name: printer.name,
@@ -65,10 +67,10 @@ function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO):
     name: first ? "Cucina" : "",
     role: "KITCHEN",
     model: overview.models[0]?.id ?? "epson-tm-t20iii",
-    agentId: overview.agents[0]?.id ?? null,
+    agentId: prefill?.agentId ?? overview.agents[0]?.id ?? null,
     transport: "tcp",
-    host: "",
-    port: 9100,
+    host: prefill?.host ?? "",
+    port: prefill?.port ?? 9100,
     target: null,
     paperWidthMm: 80,
     columns: null,
@@ -110,15 +112,22 @@ export function PrinterDialog({
   open,
   onOpenChange,
   printer,
+  prefill,
   overview,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   printer: PrinterDTO | null;
+  /** From "Trovate in rete": computer and address already chosen. */
+  prefill?: Prefill;
   overview: PrintingOverviewDTO;
 }) {
   const qc = useQueryClient();
-  const [form, setForm] = useState<Input>(() => initialForm(printer, overview));
+  const [form, setForm] = useState<Input>(() => initialForm(printer, overview, prefill));
+  // Printers found on the network by the chosen computer (not yet used by another printer).
+  const found = (overview.agents.find((a) => a.id === form.agentId)?.discovered ?? []).filter(
+    (d) => !d.printerName || (printer && d.host === printer.host && d.port === printer.port),
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [advanced, setAdvanced] = useState(false);
   const set = <K extends keyof Input>(key: K, value: Input[K]) => setForm((f) => ({ ...f, [key]: value }));
@@ -307,6 +316,21 @@ export function PrinterDialog({
                   />
                 )}
               </Field>
+              {found.length ? (
+                <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                  <span className="text-caption font-semibold text-fg-muted">Trovate in rete:</span>
+                  {found.map((d) => (
+                    <Chip
+                      key={`${d.host}:${d.port}`}
+                      selected={form.host === d.host && form.port === d.port}
+                      onClick={() => setForm((f) => ({ ...f, host: d.host, port: d.port }))}
+                    >
+                      {d.host}
+                      {d.port !== 9100 ? `:${d.port}` : ""}
+                    </Chip>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : (
             <Field

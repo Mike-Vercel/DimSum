@@ -17,10 +17,12 @@ import {
   Eye,
   KeyRound,
   Laptop,
+  Loader2,
   Pencil,
   Plus,
   Printer,
   RotateCw,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,7 +31,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { InlineAlert } from "@/components/ui/feedback";
 import { Field, Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toaster";
 import { ApiError, api } from "@/lib/api";
@@ -37,7 +38,13 @@ import { cn } from "@/lib/cn";
 import { formatOrderDate } from "@/lib/dates";
 import { useRealtime } from "@/lib/realtime";
 import { AdminPage, ConfirmDialog, Panel } from "../ui";
-import { downloadText, linuxCommands, windowsCommands, windowsInstaller } from "./installer";
+import {
+  downloadText,
+  isWindowsBrowser,
+  linuxCommands,
+  windowsCommands,
+  windowsInstaller,
+} from "./installer";
 import { PrinterDialog, ROLE_LABEL } from "./printer-dialog";
 
 const key = ["admin", "printing"] as const;
@@ -147,107 +154,211 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
   );
 }
 
-/** Installation steps with the key, shown once after creating a computer or renewing its key. */
+const INSTALLER_NAME = "Installa DIMSUM Stampa.cmd";
+
+function Spinner() {
+  return <Loader2 className="size-4 animate-spin" />;
+}
+
+function Step({
+  done,
+  active,
+  n,
+  title,
+  children,
+}: {
+  done: boolean;
+  active: boolean;
+  n: number;
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <li className={cn("flex gap-3", !done && !active && "opacity-50")}>
+      <span
+        className={cn(
+          "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-micro font-bold",
+          done ? "bg-success text-white" : "bg-ink-900 text-white",
+        )}
+      >
+        {done ? <Check className="size-3.5" /> : n}
+      </span>
+      <div className="min-w-0 flex-1 text-body-sm">
+        <p className="font-semibold">{title}</p>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * Guided installation, live: download → computer connected → printers found on the network →
+ * "Aggiungi". Shown right after creating a computer (or renewing its key): the key is in the file.
+ */
 function InstallDialog({
   created,
+  agent,
   scriptPath,
   onClose,
+  onAddPrinter,
 }: {
   created: PrintAgentKeyDTO | null;
+  agent: PrintAgentDTO | null;
   scriptPath: string;
   onClose: () => void;
+  onAddPrinter: (agentId: string, host: string, port: number) => void;
 }) {
-  const [system, setSystem] = useState<"windows" | "linux">("windows");
+  const qc = useQueryClient();
+  const [manual, setManual] = useState(false);
+  const scan = useMutation({
+    mutationFn: (id: string) => api.admin.printing.scan(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: key }),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   if (!created) return null;
   const origin = window.location.origin;
+  const download = () =>
+    downloadText(
+      INSTALLER_NAME,
+      windowsInstaller(origin, scriptPath, created.token),
+      "application/octet-stream",
+    );
+  const state = agent?.state ?? "never";
+  const connected = state === "online" || state === "standby";
+  const searching = connected && (agent?.scanning || !agent?.discoveredAt);
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
       title={`Installa DIMSUM Stampa su "${created.agent.name}"`}
-      description="Fai questi passaggi sul computer del locale collegato alla stessa rete delle stampanti."
+      description="Sul computer del locale, collegato alla stessa rete delle stampanti. Non serve installare altro: il file scarica tutto quello che serve."
       size="lg"
       footer={
         <div className="flex justify-end">
-          <Button onClick={onClose}>Fatto</Button>
+          <Button variant={connected ? "primary" : "ghost"} onClick={onClose}>
+            {connected ? "Fatto" : "Chiudi"}
+          </Button>
         </div>
       }
     >
       <div className="space-y-5 px-5 pb-5 sm:px-6">
-        <InlineAlert tone="warning" title="La chiave si vede solo adesso">
-          Se chiudi questa finestra prima di installare, potrai creare una chiave nuova con «Rinnova chiave».
-        </InlineAlert>
-        <div className="flex gap-2">
-          {(["windows", "linux"] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setSystem(s)}
-              className={cn(
-                "h-9 rounded-full px-4 text-body-sm font-semibold ring-1",
-                system === s ? "bg-ink-900 text-white ring-ink-900" : "bg-surface ring-line",
+        <ol className="space-y-5">
+          <Step done={connected} active n={1} title="Apri il file scaricato">
+            <p className="mt-0.5 text-fg-muted">
+              «{INSTALLER_NAME}», in basso nel browser o nella cartella Download. Se Windows avvisa che il
+              file viene da internet scegli «Esegui» (oppure «Ulteriori informazioni» → «Esegui comunque»),
+              poi conferma i permessi con «Sì».
+            </p>
+            <Button size="sm" variant="secondary" className="mt-2" onClick={download}>
+              <Download className="size-4" />{" "}
+              {isWindowsBrowser() ? "Scarica di nuovo" : "Scarica per Windows"}
+            </Button>
+          </Step>
+          <Step done={connected} active={!connected} n={2} title="Si installa da solo">
+            <p className="mt-0.5 text-fg-muted">
+              Scarica il motore Node.js dal sito ufficiale e DIMSUM Stampa, si collega e da ora parte a ogni
+              accensione. Ci vuole circa un minuto.
+            </p>
+            <p className="mt-2 flex items-center gap-2 font-semibold">
+              {connected ? (
+                <>
+                  <CircleCheck className="size-4 text-success" /> Collegato
+                  {agent?.hostname ? (
+                    <span className="font-normal text-fg-muted">· {agent.hostname}</span>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Spinner /> In attesa che il computer si colleghi…
+                </>
               )}
-            >
-              {s === "windows" ? "Windows" : "Linux / Raspberry Pi"}
-            </button>
-          ))}
-        </div>
-        {system === "windows" ? (
-          <ol className="space-y-4 text-body-sm">
-            <li>
-              <p className="font-semibold">1. Installa Node.js (una volta sola)</p>
-              <p className="text-fg-muted">
-                Da{" "}
-                <a
-                  href="https://nodejs.org/it/download"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold text-brand-ink underline"
-                >
-                  nodejs.org
-                </a>{" "}
-                scarica la versione «LTS» e installala con le opzioni proposte.
+            </p>
+          </Step>
+          <Step done={false} active={connected} n={3} title="Scegli la stampante">
+            {!connected ? (
+              <p className="mt-0.5 text-fg-muted">
+                Appena collegato, il computer cerca le stampanti in rete.
               </p>
-            </li>
-            <li>
-              <p className="font-semibold">2. Scarica e apri l&apos;installazione</p>
-              <p className="mb-2 text-fg-muted">
-                Conferma la richiesta di Windows. Il programma si installa, parte subito e ripartirà da solo a
-                ogni accensione. Il file contiene la chiave e si cancella da solo.
+            ) : searching ? (
+              <p className="mt-1.5 flex items-center gap-2 text-fg-muted">
+                <Spinner /> Cerco le stampanti nella rete del locale…
               </p>
+            ) : agent && agent.discovered.length > 0 ? (
+              <ul className="mt-2 space-y-2">
+                {agent.discovered.map((d) => (
+                  <li
+                    key={`${d.host}:${d.port}`}
+                    className="flex items-center gap-3 rounded-xl bg-surface p-3 ring-1 ring-line"
+                  >
+                    <Printer className="size-5 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold tabular-nums">{d.host}</p>
+                      <p className="text-caption text-fg-muted">
+                        {d.printerName
+                          ? `Già aggiunta come «${d.printerName}»`
+                          : `Stampante di rete · porta ${d.port}`}
+                      </p>
+                    </div>
+                    {d.printerName ? null : (
+                      <Button size="sm" onClick={() => onAddPrinter(agent.id, d.host, d.port)}>
+                        <Plus className="size-4" /> Aggiungi
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-0.5 text-fg-muted">
+                Nessuna stampante trovata: controlla che sia accesa e col cavo di rete collegato, poi cerca di
+                nuovo.
+              </p>
+            )}
+            {connected && agent && !searching ? (
               <Button
-                onClick={() =>
-                  downloadText(
-                    "installa-dimsum-stampa.cmd",
-                    windowsInstaller(origin, scriptPath, created.token),
-                    "application/octet-stream",
-                  )
-                }
+                size="sm"
+                variant="ghost"
+                className="mt-1"
+                loading={scan.isPending}
+                onClick={() => scan.mutate(agent.id)}
               >
-                <Download className="size-4" /> Scarica installazione per Windows
+                <RotateCw className="size-4" /> Cerca di nuovo
               </Button>
-            </li>
-            <li>
-              <p className="font-semibold">Oppure dal Prompt dei comandi (come amministratore)</p>
-              <div className="mt-2">
-                <CopyBlock label="comandi" text={windowsCommands(origin, scriptPath, created.token)} />
+            ) : null}
+          </Step>
+        </ol>
+
+        <div className="border-t border-line pt-4">
+          <button
+            type="button"
+            onClick={() => setManual((v) => !v)}
+            className="text-body-sm font-semibold text-fg-muted hover:text-fg"
+            aria-expanded={manual}
+          >
+            {manual ? "Nascondi" : "Altri sistemi e installazione manuale"}
+          </button>
+          {manual ? (
+            <div className="mt-3 space-y-4 text-body-sm">
+              <div>
+                <p className="mb-1.5 font-semibold">Windows, da un Prompt dei comandi come amministratore</p>
+                <CopyBlock
+                  label="comando Windows"
+                  text={windowsCommands(origin, scriptPath, created.token)}
+                />
               </div>
-            </li>
-          </ol>
-        ) : (
-          <div className="space-y-2 text-body-sm">
-            <p className="text-fg-muted">Serve Node.js 18 o successivo (es. sudo apt install nodejs). Poi:</p>
-            <CopyBlock label="comandi" text={linuxCommands(origin, scriptPath, created.token)} />
-          </div>
-        )}
-        <div>
-          <p className="mb-1.5 text-body-sm font-semibold">Chiave del computer</p>
-          <CopyBlock label="chiave" text={created.token} />
+              <div>
+                <p className="mb-1.5 font-semibold">Linux / Raspberry Pi (serve Node.js 18 o successivo)</p>
+                <CopyBlock label="comandi Linux" text={linuxCommands(origin, scriptPath, created.token)} />
+              </div>
+              <div>
+                <p className="mb-1.5 font-semibold">Chiave del computer</p>
+                <CopyBlock label="chiave" text={created.token} />
+                <p className="mt-1.5 text-caption text-fg-muted">
+                  Si vede solo adesso. Se la perdi, crea una chiave nuova con «Rinnova chiave».
+                </p>
+              </div>
+            </div>
+          ) : null}
         </div>
-        <p className="text-caption text-fg-muted">
-          Dopo l&apos;installazione, sul computer del locale puoi vedere lo stato delle stampanti su
-          http://localhost:47913. Per trovare le stampanti in rete: node dimsum-stampa.mjs cerca
-        </p>
       </div>
     </Dialog>
   );
@@ -363,7 +474,10 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
     if (e.type === "print.updated") void qc.invalidateQueries({ queryKey: key });
   });
 
-  const [printerDialog, setPrinterDialog] = useState<{ printer: PrinterDTO | null } | null>(null);
+  const [printerDialog, setPrinterDialog] = useState<{
+    printer: PrinterDTO | null;
+    prefill?: { agentId: string; host: string; port: number };
+  } | null>(null);
   const [newAgent, setNewAgent] = useState(false);
   const [installing, setInstalling] = useState<PrintAgentKeyDTO | null>(null);
   const [preview, setPreview] = useState<PrinterDTO | null>(null);
@@ -376,6 +490,39 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
   const [renaming, setRenaming] = useState<{ agent: PrintAgentDTO; name: string } | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: key });
+
+  /** Key ready: on Windows the installer downloads at once (one file, nothing else to install). */
+  const startInstall = (k: PrintAgentKeyDTO) => {
+    setInstalling(k);
+    if (isWindowsBrowser())
+      downloadText(
+        INSTALLER_NAME,
+        windowsInstaller(window.location.origin, data.agentScriptPath, k.token),
+        "application/octet-stream",
+      );
+  };
+
+  /** "Installa su questo computer": one click from the computer of the restaurant. */
+  const quickInstall = useMutation({
+    mutationFn: () =>
+      api.admin.printing.createAgent(
+        data.agents.length ? `PC del locale ${data.agents.length + 1}` : "PC del locale",
+      ),
+    onSuccess: async (k) => {
+      await refresh();
+      startInstall(k);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  const scan = useMutation({
+    mutationFn: (id: string) => api.admin.printing.scan(id),
+    onSuccess: () => {
+      void refresh();
+      toast.success("Cerco le stampanti in rete", { description: "Il risultato arriva tra pochi secondi." });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
 
   const test = useMutation({
     mutationFn: (p: PrinterDTO) => api.admin.printing.test(p.id),
@@ -406,7 +553,7 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
       if (!confirm) return;
       if (confirm.kind === "printer") await api.admin.printing.removePrinter(confirm.printer.id);
       if (confirm.kind === "agent") await api.admin.printing.removeAgent(confirm.agent.id);
-      if (confirm.kind === "key") setInstalling(await api.admin.printing.renewAgentKey(confirm.agent.id));
+      if (confirm.kind === "key") startInstall(await api.admin.printing.renewAgentKey(confirm.agent.id));
     },
     onSuccess: async () => {
       await refresh();
@@ -435,9 +582,13 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
       done: hasAgent && connected,
       title: "Collega un computer del locale",
       text: hasAgent
-        ? "Installa DIMSUM Stampa sul computer: si collega da solo."
-        : "Un computer acceso nel ristorante (anche quello della cassa) manda le comande alle stampanti.",
-      action: hasAgent ? undefined : (
+        ? "Apri il file scaricato sul computer del locale: si installa e si collega da solo."
+        : "Da un computer del locale (anche quello della cassa): un clic, un file da aprire, nient'altro da installare.",
+      action: hasAgent ? undefined : isWindowsBrowser() ? (
+        <Button size="sm" loading={quickInstall.isPending} onClick={() => quickInstall.mutate()}>
+          <Download className="size-4" /> Installa su questo computer
+        </Button>
+      ) : (
         <Button size="sm" onClick={() => setNewAgent(true)}>
           <Laptop className="size-4" /> Collega un computer
         </Button>
@@ -446,7 +597,7 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
     {
       done: hasPrinter,
       title: "Aggiungi la stampante",
-      text: "Modello, indirizzo IP e cosa deve stampare.",
+      text: "Il computer cerca le stampanti in rete: scegli la tua e cosa deve stampare.",
       action: hasPrinter ? undefined : (
         <Button
           size="sm"
@@ -667,7 +818,39 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
                     </p>
                   </div>
                   <AgentState agent={a} standbyMinutes={data.standbyMinutes} />
-                  <div className="flex gap-1.5">
+                  {a.discovered.some((d) => !d.printerName) ? (
+                    <div className="flex w-full flex-wrap items-center gap-2 rounded-xl bg-info-soft/60 px-3 py-2 text-body-sm">
+                      <span className="font-semibold">Trovate in rete:</span>
+                      {a.discovered
+                        .filter((d) => !d.printerName)
+                        .map((d) => (
+                          <Button
+                            key={`${d.host}:${d.port}`}
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              setPrinterDialog({
+                                printer: null,
+                                prefill: { agentId: a.id, host: d.host, port: d.port },
+                              })
+                            }
+                          >
+                            <Plus className="size-4" /> {d.host}
+                          </Button>
+                        ))}
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap gap-1.5">
+                    {a.state === "online" || a.state === "standby" ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={(scan.isPending && scan.variables === a.id) || a.scanning}
+                        onClick={() => scan.mutate(a.id)}
+                      >
+                        <Search className="size-4" /> Cerca stampanti
+                      </Button>
+                    ) : null}
                     <Button size="sm" variant="ghost" onClick={() => setRenaming({ agent: a, name: a.name })}>
                       <Pencil className="size-4" />
                       <span className="sr-only">Rinomina</span>
@@ -779,14 +962,20 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
           open
           onOpenChange={(o) => !o && setPrinterDialog(null)}
           printer={printerDialog.printer}
+          prefill={printerDialog.prefill}
           overview={data}
         />
       ) : null}
-      <NewAgentDialog open={newAgent} onOpenChange={setNewAgent} onCreated={setInstalling} />
+      <NewAgentDialog open={newAgent} onOpenChange={setNewAgent} onCreated={startInstall} />
       <InstallDialog
         created={installing}
+        agent={data.agents.find((a) => a.id === installing?.agent.id) ?? null}
         scriptPath={data.agentScriptPath}
         onClose={() => setInstalling(null)}
+        onAddPrinter={(agentId, host, port) => {
+          setInstalling(null);
+          setPrinterDialog({ printer: null, prefill: { agentId, host, port } });
+        }}
       />
       <PreviewDialog printer={preview} onClose={() => setPreview(null)} />
       <ConfirmDialog

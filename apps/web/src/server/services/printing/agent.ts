@@ -26,7 +26,7 @@ import { renderJob } from "./render";
 
 export const AGENT_TOKEN_PREFIX = "dps_";
 /** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
-export const PRINT_AGENT_VERSION = "1.0.0";
+export const PRINT_AGENT_VERSION = "1.1.0";
 /** A claimed ticket is handed out again after this long without a result. */
 const LEASE_MS = 90_000;
 /** Longest wait for new tickets in one request (well under the function time limit). */
@@ -85,6 +85,8 @@ export const syncInput = z.object({
       hostname: z.string().max(120).optional(),
       platform: z.string().max(80).optional(),
       startedAt: z.iso.datetime().optional(),
+      /** Searching the network right now (the request has arrived). */
+      scanning: z.boolean().optional(),
     })
     .default({}),
   statuses: z
@@ -115,6 +117,14 @@ export const syncInput = z.object({
     .max(100)
     .default([]),
   /** Hand out waiting tickets. */
+  /** Printers found on the restaurant network (port open), after a search. */
+  discovered: z
+    .object({
+      printers: z
+        .array(z.object({ host: z.string().max(255), port: z.number().int().min(1).max(65535) }))
+        .max(64),
+    })
+    .optional(),
   claim: z.boolean().default(true),
   /** Wait for new tickets when there are none (only while the restaurant is open). */
   wait: z.boolean().default(false),
@@ -397,8 +407,15 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
       version: input.agent.version ?? agent.version,
       hostname: input.agent.hostname ?? agent.hostname,
       platform: input.agent.platform ?? agent.platform,
+      ...(input.discovered ? { discovered: input.discovered.printers, discoveredAt: now } : {}),
     },
   });
+  if (input.discovered) await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
+  // The back office asked to search the network again.
+  const scan =
+    !input.agent.scanning &&
+    !!updated.scanRequestedAt &&
+    (!updated.discoveredAt || updated.scanRequestedAt > updated.discoveredAt);
   if (!agent.lastSeenAt || now.getTime() - agent.lastSeenAt.getTime() > ONLINE_WINDOW_MS)
     await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
 
@@ -416,9 +433,12 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
     now,
   );
 
-  const canWait = input.claim && input.wait && mode.live && mode.delayMs === 0 && printers.length > 0;
+  // Also without printers yet (just installed): it waits for one to be added instead of asking again.
+  const canWait = input.claim && input.wait && mode.live && mode.delayMs === 0 && !scan;
   const waiter = canWait ? await workWaiter(agent.id) : null;
   let jobs: Awaited<ReturnType<typeof claimJobs>> = [];
+  let waited = false;
+  let scanNow = scan;
   try {
     jobs = input.claim ? await claimJobs(agent.id, printers, now) : [];
     if (waiter && jobs.length === 0) {
@@ -430,7 +450,19 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
       });
       const untilDue = due ? Math.max(1_000, due.notBefore.getTime() - Date.now() + 100) : LONG_POLL_MS;
       await waiter.wait(Math.min(LONG_POLL_MS, untilDue), signal);
-      if (!signal.aborted) jobs = await claimJobs(agent.id, printers, new Date());
+      waited = true;
+      if (!signal.aborted) {
+        jobs = await claimJobs(agent.id, printers, new Date());
+        // Woken by a search request: say so now, not at the next call.
+        const fresh = await db.printAgent.findUnique({
+          where: { id: agent.id },
+          select: { scanRequestedAt: true, discoveredAt: true },
+        });
+        scanNow =
+          !input.agent.scanning &&
+          !!fresh?.scanRequestedAt &&
+          (!fresh.discoveredAt || fresh.scanRequestedAt > fresh.discoveredAt);
+      }
     }
   } finally {
     waiter?.close();
@@ -439,6 +471,9 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
   return {
     agent: { id: agent.id, name: agent.name },
     latestVersion: PRINT_AGENT_VERSION,
+    scan: scanNow,
+    /** The request waited for tickets (a quick answer after waiting is a wake-up, not a loop). */
+    waited,
     printers: printers.map(agentPrinter),
     jobs,
     acked,

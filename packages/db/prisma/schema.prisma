@@ -1428,6 +1428,11 @@ model PrintAgent {
   platform   String?
   /// Stay awake until then (a test print or a reprint requested while the restaurant is closed).
   wakeUntil  DateTime?
+  /// Printers found on the restaurant network by the last search ([{ host, port }]).
+  discovered      Json?
+  discoveredAt    DateTime?
+  /// The back office asked for a new search of the network.
+  scanRequestedAt DateTime?
   revokedAt  DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt

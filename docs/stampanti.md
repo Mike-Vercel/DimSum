@@ -50,6 +50,7 @@ altre stampanti termiche ESC/POS si possono aggiungere.
 | API del gestionale | `/api/v1/admin/printing/*`, `/api/v1/admin/orders/[id]/print` |
 | Pagina del gestionale | `/admin/stampanti` |
 | Servizio locale (Node.js, nessuna dipendenza) | `apps/web/public/stampa/dimsum-stampa.mjs` |
+| Installazione Windows (Node.js portatile + servizio) | `apps/web/public/stampa/installa.ps1`, file `.cmd` generato dal gestionale |
 | Database | tabelle `print_agents`, `printers`, `print_jobs` (migrazione `20261201090000_printing`) |
 | Test | `packages/printing/test`, `.../printing/agent-script.test.ts`, `apps/web/e2e/api/printing.spec.ts` |
 
@@ -84,38 +85,45 @@ altre stampanti termiche ESC/POS si possono aggiungere.
    anche «prenotazione»). Così l'indirizzo non cambia dopo un riavvio. Se la stampante è già
    usata dal gestionale CWA, **non cambiarle l'indirizzo**: usa lo stesso in DIMSUM.
 
-### 2. Il computer del locale
+### 2. Il computer del locale (un clic, nient'altro da installare)
 
-Va bene qualsiasi computer Windows 10/11 sempre acceso negli orari di servizio, anche quello
-della cassa. In alternativa un Linux o un Raspberry Pi. Deve essere nella **stessa rete** della
-stampante e avere internet.
+Va bene qualsiasi computer Windows 10/11 a 64 bit sempre acceso negli orari di servizio, anche
+quello della cassa. Deve essere nella **stessa rete** della stampante e avere internet. Non serve
+installare niente prima.
 
-1. Gestionale DIMSUM → **Stampanti** → **Collega un computer** → dai un nome
-   (es. «PC cassa») → **Crea chiave e istruzioni**.
-2. Sul computer del locale installa **Node.js LTS** da <https://nodejs.org> (una volta sola).
-3. Sempre sul computer del locale, premi **Scarica installazione per Windows**, apri il file e
-   conferma la richiesta di amministratore.
-   - Il programma si installa in `C:\ProgramData\DIMSUM Stampa`.
-   - Parte subito e ripartirà da solo a ogni accensione: è un'attività pianificata che parte
-     all'avvio, anche senza nessun utente collegato, e si riavvia se si chiude.
-   - Il file di installazione si cancella da solo, perché contiene la chiave.
-4. Nel gestionale il computer diventa **Collegato**. Sul computer puoi vedere lo stato delle
-   stampanti su <http://localhost:47913>.
+1. Sul computer del locale apri il gestionale DIMSUM → **Stampanti** → **Installa su questo
+   computer**. Si scarica un solo file: «Installa DIMSUM Stampa.cmd».
+2. Aprilo. Se Windows avvisa che il file viene da internet, scegli «Esegui» (oppure «Ulteriori
+   informazioni» → «Esegui comunque»), poi conferma i permessi con «Sì».
+3. Il file fa tutto da solo, in circa un minuto:
+   - scarica il motore Node.js portatile dal sito ufficiale nodejs.org e ne controlla l'impronta
+     SHA-256 ufficiale;
+   - scarica DIMSUM Stampa e lo collega con la chiave del computer;
+   - lo installa in `C:\ProgramData\DIMSUM Stampa` come attività che parte a ogni accensione, anche
+     senza nessun utente collegato, e si riavvia se si chiude;
+   - si cancella da solo, perché contiene la chiave.
+4. Il gestionale mostra in diretta **Collegato** e subito dopo le **stampanti trovate in rete**.
+   Sul computer puoi vedere lo stato delle stampanti su <http://localhost:47913>.
+
+Da un altro computer (o Linux / Raspberry Pi): **Collega un computer**, poi scarica il file o usa
+i comandi in «Altri sistemi e installazione manuale». Su Linux serve Node.js 18 o successivo.
 
 ### 3. La stampante in DIMSUM
 
-1. Gestionale → **Stampanti** → **Aggiungi stampante**.
-2. Compila:
+1. Nella finestra di installazione, o in Stampanti → «Trovate in rete», premi **Aggiungi** accanto
+   all'indirizzo della stampante. Se non compare: stampante accesa e col cavo di rete? Poi
+   **Cerca stampanti**. In alternativa scrivi l'indirizzo IP del foglio di stato.
+2. Controlla:
    - **Postazione:** Cucina.
    - **Modello:** Epson TM-T20III.
-   - **Computer di stampa:** quello appena collegato.
-   - **Tipo di collegamento:** In rete (indirizzo IP).
-   - **Indirizzo IP:** quello del foglio di stato.
-   - **Porta:** `9100`.
+   - **Tipo di collegamento:** In rete (indirizzo IP), porta `9100`.
    - **Carta:** 80 mm.
 3. Premi **Stampa di prova**. Deve uscire «STAMPA DI PROVA» con accenti ed euro leggibili, e la
    carta deve essere tagliata.
 4. Prova vera: fai un ordine di prova dal sito e accettalo dalla Cucina. La comanda esce da sola.
+
+La ricerca apre solo una connessione verso la porta 9100 di ogni indirizzo della rete del locale,
+senza mandare dati: le altre stampanti (anche quelle da ufficio) non stampano niente.
 
 ### Più stampanti
 
@@ -148,21 +156,24 @@ Aggiungi altre stampanti allo stesso computer. Per ognuna scegli:
 | Problema | Cosa fare |
 |---|---|
 | Computer «Non risponde» | Il computer è acceso e su internet? Riavvialo: il servizio riparte da solo. |
-| «La stampante … non risponde» | Stampante accesa e col cavo di rete? Indirizzo IP giusto (foglio di stato)? Dal computer: `node "C:\ProgramData\DIMSUM Stampa\dimsum-stampa.mjs" stato 192.168.1.50` |
-| Non conosco l'IP | Foglio di stato (pulsantino sul retro, 3 secondi), elenco del router, oppure `… dimsum-stampa.mjs cerca` |
+| «La stampante … non risponde» | Stampante accesa e col cavo di rete? Indirizzo IP giusto (foglio di stato)? Sul computer: scorciatoia «Cerca stampanti» nella cartella di DIMSUM Stampa |
+| Non conosco l'IP | Gestionale → Stampanti → «Cerca stampanti», foglio di stato (pulsantino sul retro, 3 secondi) o elenco del router |
 | Accenti sbagliati | Modifica → Avanzate → Tabella caratteri: prova PC850 o Windows-1252 |
 | Righe che vanno a capo male | Modifica → Avanzate → Caratteri per riga (80 mm = 48, 58 mm = 35) |
 | Comanda «Non stampata» | Ristampala dall'ordine (Comande stampate → Ristampa) o da Stampanti → Riprova |
 | Chiave persa o finita in mani sbagliate | Stampanti → Rinnova chiave: la vecchia smette subito di funzionare. Reinstalla con la nuova. |
 
-Comandi utili sul computer del locale, da un Prompt dei comandi:
+Nella cartella `C:\ProgramData\DIMSUM Stampa` ci sono due scorciatoie:
+**Cerca stampanti** (elenca le stampanti in rete) e **Stato stampanti** (apre la pagina di stato).
+
+Comandi utili da un Prompt dei comandi (il motore Node.js è dentro la cartella):
 
 ```
 cd "C:\ProgramData\DIMSUM Stampa"
-node dimsum-stampa.mjs cerca                  cerca le stampanti in rete
-node dimsum-stampa.mjs stato 192.168.1.50     carta, coperchio, errori
-node dimsum-stampa.mjs prova 192.168.1.50     stampa una prova senza passare da DIMSUM
-node dimsum-stampa.mjs disinstalla            toglie l'avvio automatico
+node\node.exe dimsum-stampa.mjs cerca                  cerca le stampanti in rete
+node\node.exe dimsum-stampa.mjs stato 192.168.1.50     carta, coperchio, errori
+node\node.exe dimsum-stampa.mjs prova 192.168.1.50     stampa una prova senza passare da DIMSUM
+node\node.exe dimsum-stampa.mjs disinstalla            toglie l'avvio automatico
 ```
 
 Il registro del servizio è in `C:\ProgramData\DIMSUM Stampa\logs\dimsum-stampa.log`.
