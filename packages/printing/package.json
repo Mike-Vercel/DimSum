@@ -1,0 +1,15 @@
+{
+  "name": "@dimsum/printing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Comande e scontrini per stampanti termiche: documento, impaginazione, codifiche e driver (ESC/POS).",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  }
+}

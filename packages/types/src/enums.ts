@@ -256,3 +256,42 @@ export const DevicePlatform = {
   ANDROID: "ANDROID",
 } as const;
 export type DevicePlatform = (typeof DevicePlatform)[keyof typeof DevicePlatform];
+
+export const PrinterRole = {
+  KITCHEN: "KITCHEN",
+  CASHIER: "CASHIER",
+  BAR: "BAR",
+  OTHER: "OTHER",
+} as const;
+export type PrinterRole = (typeof PrinterRole)[keyof typeof PrinterRole];
+export const PRINTER_ROLES = values(PrinterRole);
+
+export const PrinterStatus = {
+  UNKNOWN: "UNKNOWN",
+  ONLINE: "ONLINE",
+  PAPER_LOW: "PAPER_LOW",
+  PAPER_OUT: "PAPER_OUT",
+  COVER_OPEN: "COVER_OPEN",
+  OFFLINE: "OFFLINE",
+  ERROR: "ERROR",
+  UNREACHABLE: "UNREACHABLE",
+} as const;
+export type PrinterStatus = (typeof PrinterStatus)[keyof typeof PrinterStatus];
+export const PRINTER_STATUSES = values(PrinterStatus);
+
+export const PrintJobKind = {
+  ORDER_AUTO: "ORDER_AUTO",
+  ORDER_REPRINT: "ORDER_REPRINT",
+  ORDER_CANCELLED: "ORDER_CANCELLED",
+  TEST: "TEST",
+} as const;
+export type PrintJobKind = (typeof PrintJobKind)[keyof typeof PrintJobKind];
+
+export const PrintJobStatus = {
+  PENDING: "PENDING",
+  PRINTING: "PRINTING",
+  PRINTED: "PRINTED",
+  FAILED: "FAILED",
+  CANCELLED: "CANCELLED",
+} as const;
+export type PrintJobStatus = (typeof PrintJobStatus)[keyof typeof PrintJobStatus];

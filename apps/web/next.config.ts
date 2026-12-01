@@ -64,6 +64,7 @@ const nextConfig: NextConfig = {
     "@dimsum/api-client",
     "@dimsum/db",
     "@dimsum/domain",
+    "@dimsum/printing",
     "@dimsum/types",
     "@dimsum/validation",
   ],

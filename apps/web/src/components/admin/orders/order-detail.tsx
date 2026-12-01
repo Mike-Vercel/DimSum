@@ -15,6 +15,7 @@ import { useOrderCommand } from "@/lib/admin/orders";
 import { formatOrderDate } from "@/lib/dates";
 import { useRealtime } from "@/lib/realtime";
 import { AcceptDialog, ReasonDialog, RiderPicker } from "../kitchen/dialogs";
+import { OrderPrints } from "../printing/order-prints";
 import { CollectionBadge, ConfirmDialog, FulfillmentBadge, KeyValue, OrderStatusBadge, Panel } from "../ui";
 
 const COMMAND_LABEL: Record<string, string> = {
@@ -294,6 +295,8 @@ export function OrderDetail({
               />
             </div>
           </Panel>
+
+          <OrderPrints orderId={order.id} timeZone={timeZone} />
 
           <Panel title="Cronologia">
             <ol className="space-y-3">

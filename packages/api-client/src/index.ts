@@ -6,6 +6,11 @@
  *  - native: `getToken` returns the Better Auth bearer token stored in SecureStore
  */
 import type {
+  PrintAgentKeyDTO,
+  PrinterDTO,
+  PrintingOverviewDTO,
+  PrintJobDTO,
+  PrintPreviewDTO,
   AdminComboDTO,
   AssistantReplyDTO,
   AddressSuggestionDTO,
@@ -54,6 +59,7 @@ import type {
 } from "@dimsum/types";
 import type { z } from "zod";
 import type {
+  printerInput,
   accountCartSync,
   adminOrdersQuery,
   availabilityBatchInput,
@@ -344,12 +350,41 @@ export function createApiClient(options: ApiClientOptions) {
           request<AdminOrderDetailDTO>("POST", `/admin/orders/${id}/commands`, input),
         refund: (id: string, input: z.input<typeof refundRequest>) =>
           request<AdminOrderDetailDTO>("POST", `/admin/orders/${id}/refunds`, input),
+        /** Where the order's tickets were printed. */
+        prints: (id: string, signal?: AbortSignal) =>
+          request<{ jobs: PrintJobDTO[]; printers: number }>("GET", `/admin/orders/${id}/print`, undefined, {
+            signal,
+          }),
+        /** Print the order again (one printer, or all of its printers). */
+        print: (id: string, printerId: string | null = null) =>
+          request<{ printers: number }>("POST", `/admin/orders/${id}/print`, { printerId }),
+      },
+      /** Restaurant printers and the computers that drive them. */
+      printing: {
+        overview: (signal?: AbortSignal) =>
+          request<PrintingOverviewDTO>("GET", "/admin/printing", undefined, { signal }),
+        createAgent: (name: string) => request<PrintAgentKeyDTO>("POST", "/admin/printing/agents", { name }),
+        renameAgent: (id: string, name: string) =>
+          request<{ ok: true }>("PATCH", `/admin/printing/agents/${id}`, { name }),
+        renewAgentKey: (id: string) => request<PrintAgentKeyDTO>("POST", `/admin/printing/agents/${id}/key`),
+        removeAgent: (id: string) => request<{ ok: true }>("DELETE", `/admin/printing/agents/${id}`),
+        createPrinter: (input: z.input<typeof printerInput>) =>
+          request<PrinterDTO>("POST", "/admin/printing/printers", input),
+        updatePrinter: (id: string, input: z.input<typeof printerInput>) =>
+          request<PrinterDTO>("PUT", `/admin/printing/printers/${id}`, input),
+        removePrinter: (id: string) => request<{ ok: true }>("DELETE", `/admin/printing/printers/${id}`),
+        test: (id: string) => request<PrintJobDTO>("POST", `/admin/printing/printers/${id}/test`),
+        preview: (id: string, orderId?: string) =>
+          request<PrintPreviewDTO>("GET", `/admin/printing/printers/${id}/preview${qs({ orderId })}`),
+        jobAction: (id: string, action: "retry" | "cancel") =>
+          request<{ ok: true }>("POST", `/admin/printing/jobs/${id}`, { action }),
       },
       /** Combos: several dishes at a special price. */
       combos: {
         list: () => request<{ combos: AdminComboDTO[] }>("GET", "/admin/combos"),
         create: (input: AdminComboInput) => request<AdminComboDTO>("POST", "/admin/combos", input),
-        update: (id: string, input: AdminComboInput) => request<AdminComboDTO>("PUT", `/admin/combos/${id}`, input),
+        update: (id: string, input: AdminComboInput) =>
+          request<AdminComboDTO>("PUT", `/admin/combos/${id}`, input),
         remove: (id: string) => request<{ ok: true }>("DELETE", `/admin/combos/${id}`),
       },
       catalog: {

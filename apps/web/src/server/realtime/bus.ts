@@ -17,7 +17,14 @@ import { logger } from "../logger";
  */
 
 export type Channel =
-  "kitchen" | "riders" | "catalog" | `order:${string}` | `rider:${string}` | `user:${string}`;
+  | "kitchen"
+  | "riders"
+  | "catalog"
+  | `order:${string}`
+  | `rider:${string}`
+  | `user:${string}`
+  /** Server-side only (never exposed to browsers): wakes a print computer waiting for tickets. */
+  | `print:${string}`;
 
 interface Envelope {
   id: string;

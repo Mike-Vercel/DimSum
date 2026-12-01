@@ -20,6 +20,7 @@
     "@dimsum/api-client": "*",
     "@dimsum/db": "*",
     "@dimsum/domain": "*",
+    "@dimsum/printing": "*",
     "@dimsum/types": "*",
     "@dimsum/validation": "*",
     "@stripe/react-stripe-js": "^7.0.0",

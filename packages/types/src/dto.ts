@@ -649,7 +649,11 @@ export type RealtimeEvent =
   | { type: "catalog.changed"; version: string }
   | { type: "restaurant.status"; acceptingOrders: boolean; isPaused: boolean }
   | { type: "notification"; notification: NotificationDTO }
-  | { type: "support.created"; ticketId: string; reference: string; subject: string };
+  | { type: "support.created"; ticketId: string; reference: string; subject: string }
+  /** A printer or a print job changed (kitchen/back office refresh their printer state). */
+  | { type: "print.updated"; printerId: string | null; orderId: string | null }
+  /** Server-side only: tickets are waiting for this print computer. */
+  | { type: "print.queued"; agentId: string };
 
 export type RealtimeEventType = RealtimeEvent["type"];
 

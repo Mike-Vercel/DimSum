@@ -28,6 +28,10 @@ import type {
   Role,
   SupportCategory,
   SupportStatus,
+  PrinterRole,
+  PrinterStatus,
+  PrintJobKind,
+  PrintJobStatus,
 } from "./enums";
 
 export type KitchenColumnKey = "NEW" | "ACCEPTED" | "PREPARING" | "READY" | "OUT";
@@ -117,6 +121,8 @@ export interface KitchenBoardDTO {
     autoAcceptOrders: boolean;
   };
   status: ServiceStatusDTO;
+  /** Printers needing attention (out of paper, unreachable, tickets not printed). */
+  printAlerts: PrintAlertDTO[];
   serverTime: ISODateString;
 }
 
@@ -530,4 +536,123 @@ export interface AdminComboDTO {
     image: ImageDTO | null;
     isAvailable: boolean;
   }[];
+}
+
+/* ------------------------------------------------------------------ printing */
+
+/** The print service computer, as the back office sees it. */
+export interface PrintAgentDTO {
+  id: string;
+  name: string;
+  /** Last characters of its key. */
+  tokenHint: string;
+  /**
+   * online: answering now · standby: restaurant closed, checking every few minutes ·
+   * offline: silent for too long · never: installed? not yet connected.
+   */
+  state: "online" | "standby" | "offline" | "never";
+  lastSeenAt: ISODateString | null;
+  startedAt: ISODateString | null;
+  version: string | null;
+  hostname: string | null;
+  platform: string | null;
+  createdAt: ISODateString;
+}
+
+/** Shown once, when a print computer is added or its key is renewed. */
+export interface PrintAgentKeyDTO {
+  agent: PrintAgentDTO;
+  token: string;
+}
+
+export interface PrinterDTO {
+  id: string;
+  name: string;
+  role: PrinterRole;
+  model: string;
+  modelName: string;
+  agentId: string | null;
+  agentName: string | null;
+  transport: "tcp" | "windows-share" | "device";
+  host: string | null;
+  port: number;
+  target: string | null;
+  paperWidthMm: number;
+  columns: number | null;
+  /** Characters per line actually used. */
+  effectiveColumns: number;
+  codePage: string | null;
+  copies: number;
+  showPrices: boolean;
+  autoPrint: boolean;
+  printCancellations: boolean;
+  categoryIds: string[];
+  fulfillmentTypes: FulfillmentType[];
+  statusCheck: boolean;
+  isEnabled: boolean;
+  status: PrinterStatus;
+  statusDetail: string | null;
+  statusAt: ISODateString | null;
+  /** Tickets waiting to be printed. */
+  pendingJobs: number;
+  /** Tickets that could not be printed in the last 24 hours. */
+  failedJobs: number;
+}
+
+export interface PrintJobDTO {
+  id: string;
+  printerId: string;
+  printerName: string;
+  orderId: string | null;
+  orderNumber: string | null;
+  kind: PrintJobKind;
+  status: PrintJobStatus;
+  attempts: number;
+  lastError: string | null;
+  warning: string | null;
+  /** The printer confirmed the page came out. */
+  confirmed: boolean;
+  createdAt: ISODateString;
+  printedAt: ISODateString | null;
+  notBefore: ISODateString;
+}
+
+export interface PrinterModelDTO {
+  id: string;
+  brand: string;
+  name: string;
+  description: string;
+  transports: ("tcp" | "windows-share" | "device")[];
+  defaults: { port: number; paperWidthMm: number; codePage: string };
+  columns: { 58: number; 80: number };
+  capabilities: { cutter: boolean; status: string; confirm: string };
+}
+
+export interface PrintingOverviewDTO {
+  agents: PrintAgentDTO[];
+  printers: PrinterDTO[];
+  jobs: PrintJobDTO[];
+  models: PrinterModelDTO[];
+  codePages: { id: string; label: string }[];
+  categories: { id: string; name: string }[];
+  /** Restaurant open (or about to): print computers answer at once. */
+  live: boolean;
+  /** While closed, print computers check for tickets this often. */
+  standbyMinutes: number;
+  /** Download of the print service. */
+  agentScriptPath: string;
+}
+
+/** Order ticket preview on one printer (plain text, same layout as the paper). */
+export interface PrintPreviewDTO {
+  text: string;
+  columns: number;
+  orderNumber: string | null;
+}
+
+export interface PrintAlertDTO {
+  printerId: string;
+  printerName: string;
+  message: string;
+  tone: "warning" | "danger";
 }

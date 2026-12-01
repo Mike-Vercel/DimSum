@@ -22,6 +22,7 @@ export type Permission =
   | "support:manage"
   | "staff:manage"
   | "audit:read"
+  | "printing:manage"
   | "rider:self";
 
 const STAFF_AND_UP: Role[] = ["STAFF", "ADMIN", "SUPER_ADMIN"];
@@ -46,6 +47,7 @@ const MATRIX: Record<Permission, readonly Role[]> = {
   "support:manage": STAFF_AND_UP,
   "staff:manage": ["SUPER_ADMIN"],
   "audit:read": ADMIN_AND_UP,
+  "printing:manage": ADMIN_AND_UP,
   "rider:self": ["RIDER"],
 };
 

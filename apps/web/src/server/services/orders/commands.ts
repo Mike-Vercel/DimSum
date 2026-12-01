@@ -9,6 +9,7 @@ import { publish, type Channel } from "../../realtime/bus";
 import { refreshCustomerStats } from "../customers";
 import { awardOrderPoints } from "../loyalty";
 import { notifyCustomer, notifyRiderAssigned, notifyStaff } from "../notifications";
+import { nudgeAgents, queueAcceptedOrder, queueCancelledOrder } from "../printing/queue";
 import { getRestaurantConfig } from "../restaurant";
 import { refreshOrderEta } from "./eta";
 import { stateOf } from "./queries";
@@ -77,6 +78,8 @@ const ETA_COMMANDS = new Set<OrderCommand["type"]>([
 async function executeCommand(orderId: string, command: OrderCommand, ctx: CommandContext) {
   const now = new Date();
   const previousRiderIds: string[] = [];
+  // Print computers with new tickets (comanda on acceptance, "annullato" on cancellation).
+  let printAgents: string[] = [];
 
   const result = await db.$transaction(async (tx) => {
     const order = await lockOrder(tx, orderId);
@@ -163,6 +166,11 @@ async function executeCommand(orderId: string, command: OrderCommand, ctx: Comma
 
     const updated = await tx.order.update({ where: { id: order.id }, data, include: { delivery: true } });
 
+    // Tickets are queued in the same transaction: an accepted order always has its comanda.
+    if (command.type === "CONFIRM") printAgents = await queueAcceptedOrder(tx, order.id);
+    if ((command.type === "CANCEL" || command.type === "REJECT") && order.confirmedAt)
+      printAgents = await queueCancelledOrder(tx, order.id);
+
     await tx.orderStatusHistory.create({
       data: {
         orderId: order.id,
@@ -213,6 +221,7 @@ async function executeCommand(orderId: string, command: OrderCommand, ctx: Comma
   if (command.type === "ASSIGN_RIDER" && riderId) {
     await publish([`rider:${riderId}`, "riders"], { type: "delivery.assigned", orderId: order.id, riderId });
   }
+  if (printAgents.length) await nudgeAgents(printAgents, order.id);
 
   runAfter(async () => {
     if (ETA_COMMANDS.has(command.type)) await refreshOrderEta(order.id, { force: true });

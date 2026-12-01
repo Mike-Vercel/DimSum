@@ -1,0 +1,1284 @@
+#!/usr/bin/env node
+/**
+ * DIMSUM Stampa — servizio locale che stampa automaticamente le comande di DIMSUM sulle stampanti
+ * del ristorante (Epson TM-T20III e altre stampanti termiche ESC/POS).
+ *
+ * Perché serve: DIMSUM vive nel cloud e non può entrare nella rete del locale. Questo programma gira
+ * su un computer del ristorante (Windows, Linux o Raspberry Pi), chiede a DIMSUM le comande da
+ * stampare e le manda alle stampanti in rete (porta 9100) o condivise.
+ *
+ * Comandi:
+ *   node dimsum-stampa.mjs installa --server https://… --chiave dps_…   installa e avvia il servizio
+ *   node dimsum-stampa.mjs cerca                         cerca le stampanti nella rete locale
+ *   node dimsum-stampa.mjs prova 192.168.1.50 [9100]     stampa una prova senza passare da DIMSUM
+ *   node dimsum-stampa.mjs stato 192.168.1.50 [9100]     legge lo stato (carta, coperchio)
+ *   node dimsum-stampa.mjs avvia                          avvia il servizio in questa finestra
+ *   node dimsum-stampa.mjs disinstalla                    toglie l'avvio automatico
+ *
+ * Nessuna dipendenza esterna: serve solo Node.js 18 o successivo.
+ */
+import { execFile, spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const VERSION = "1.0.0";
+const SCRIPT = fileURLToPath(import.meta.url);
+const SCRIPT_NAME = "dimsum-stampa.mjs";
+const TASK_NAME = "DIMSUM Stampa";
+const SYSTEMD_UNIT = "dimsum-stampa";
+const DEFAULT_STATUS_PORT = 47913;
+/** Exit codes understood by the supervisor. */
+const EXIT_UPDATED = 75;
+const EXIT_ALREADY_RUNNING = 73;
+
+const SYNC_PATH = "/api/v1/print-agent/sync";
+const LONG_POLL_TIMEOUT_MS = 70_000;
+const SHORT_TIMEOUT_MS = 20_000;
+const PROBE_EVERY_MS = 60_000;
+/** A printer that cannot print (no paper, cover open, unreachable) is checked this often. */
+const PROBE_BLOCKED_EVERY_MS = 5_000;
+const BLOCKED = new Set(["PAPER_OUT", "COVER_OPEN", "OFFLINE", "ERROR", "UNREACHABLE"]);
+const CONFIRM_TIMEOUT_MS = 15_000;
+const STATUS_TIMEOUT_MS = 1_500;
+const CONNECT_TIMEOUT_MS = 4_000;
+const CONNECT_TRIES = 3;
+const JOURNAL_DAYS = 7;
+
+/* ================================================================== paths, config, logging */
+
+function defaultDir() {
+  if (process.env.DIMSUM_STAMPA_DIR) return process.env.DIMSUM_STAMPA_DIR;
+  if (process.platform === "win32")
+    return path.join(process.env.ProgramData || "C:\\ProgramData", "DIMSUM Stampa");
+  if (process.platform === "darwin")
+    return path.join(os.homedir(), "Library", "Application Support", "DIMSUM Stampa");
+  return process.getuid?.() === 0 ? "/opt/dimsum-stampa" : path.join(os.homedir(), ".dimsum-stampa");
+}
+
+/** Where config, journal and logs live: next to the installed script, or the default folder. */
+function dataDir() {
+  if (process.env.DIMSUM_STAMPA_DIR) return process.env.DIMSUM_STAMPA_DIR;
+  const here = path.dirname(SCRIPT);
+  if (fs.existsSync(path.join(here, "config.json"))) return here;
+  return defaultDir();
+}
+
+function readConfig(dir) {
+  const file = path.join(dir, "config.json");
+  if (!fs.existsSync(file)) return null;
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!config.server || !config.token) throw new Error(`Configurazione incompleta in ${file}.`);
+  return config;
+}
+
+let logFile = null;
+
+function log(level, message) {
+  const line = `${new Date().toISOString()} ${level.padEnd(5)} ${message}`;
+  if (level === "ERROR" || level === "WARN") console.error(line);
+  else console.log(line);
+  if (!logFile) return;
+  try {
+    const st = fs.statSync(logFile, { throwIfNoEntry: false });
+    if (st && st.size > 2_000_000) fs.renameSync(logFile, `${logFile}.1`);
+    fs.appendFileSync(logFile, line + os.EOL);
+  } catch {
+    /* logging must never stop printing */
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ================================================================== ESC/POS protocol */
+
+const DLE_EOT = (n) => Buffer.from([0x10, 0x04, n]);
+
+/**
+ * Takes one real-time status byte (answer to DLE EOT) from the incoming bytes. Status bytes have
+ * bit 1 and 4 set, bit 0 and 7 clear; Automatic Status Back packets (4 bytes, set by other
+ * programs) are skipped; anything else is noise.
+ */
+export function takeStatusByte(buf) {
+  while (buf.length > 0) {
+    const b = buf[0];
+    if ((b & 0x93) === 0x12) {
+      buf.shift();
+      return b;
+    }
+    if ((b & 0x93) === 0x10) {
+      if (buf.length < 4) return undefined;
+      buf.splice(0, 4);
+      continue;
+    }
+    buf.shift();
+  }
+  return undefined;
+}
+
+/** Waits for "process ID response" 37h 22h d1 d2 d3 d4 00h: the printer has printed everything before it. */
+export function processIdMatcher(id) {
+  const expected = [0x37, 0x22, ...Buffer.from(id, "ascii"), 0x00];
+  return (buf) => {
+    for (let i = 0; i + expected.length <= buf.length; i++) {
+      if (expected.every((v, k) => buf[i + k] === v)) {
+        buf.splice(0, i + expected.length);
+        return true;
+      }
+    }
+    return undefined;
+  };
+}
+
+/** Printer state from the DLE EOT 1/2/3/4 answers (Epson bit layout). */
+export function classifyStatus({ s1, s2 = null, s3 = null, s4 = null }) {
+  const coverOpen = s2 !== null && (s2 & 0x04) !== 0;
+  const paperOut = (s4 !== null && (s4 & 0x60) === 0x60) || (s2 !== null && (s2 & 0x20) !== 0);
+  if (coverOpen) return { status: "COVER_OPEN", detail: "Coperchio aperto: chiudilo bene.", blocking: true };
+  if (paperOut)
+    return { status: "PAPER_OUT", detail: "Carta finita: metti un rotolo nuovo.", blocking: true };
+  if (s2 !== null && (s2 & 0x40) !== 0) {
+    if (s3 !== null && (s3 & 0x08) !== 0)
+      return {
+        status: "ERROR",
+        detail: "Taglierina bloccata: apri il coperchio, togli la carta inceppata e riaccendi la stampante.",
+        blocking: true,
+      };
+    if (s3 !== null && (s3 & 0x40) !== 0)
+      return { status: "ERROR", detail: "Testina troppo calda: attendi qualche minuto.", blocking: true };
+    return { status: "ERROR", detail: "Errore della stampante: spegnila e riaccendila.", blocking: true };
+  }
+  if ((s1 & 0x08) !== 0)
+    return { status: "OFFLINE", detail: "Stampante non pronta (offline).", blocking: true };
+  if (s4 !== null && (s4 & 0x0c) === 0x0c)
+    return { status: "PAPER_LOW", detail: "Carta quasi finita: prepara un rotolo nuovo.", blocking: false };
+  return { status: "ONLINE", detail: null, blocking: false };
+}
+
+class PrintError extends Error {
+  constructor(message, { retryable = true, status = null } = {}) {
+    super(message);
+    this.retryable = retryable;
+    this.status = status;
+  }
+}
+
+function connectionMessage(error, host, port) {
+  switch (error?.code) {
+    case "ECONNREFUSED":
+      return `La stampante ${host}:${port} rifiuta la connessione: porta sbagliata, oppure è occupata da un altro programma.`;
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return `Nome "${host}" non trovato in rete: usa l'indirizzo IP della stampante.`;
+    default:
+      return `La stampante ${host} non risponde: è accesa e collegata alla rete? L'indirizzo IP è giusto?`;
+  }
+}
+
+function connectOnce(host, port, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host, port });
+    socket.setNoDelay(true);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }));
+    }, timeoutMs);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(error);
+    });
+  });
+}
+
+/** A busy printer (another program printing) refuses for a moment: try a few times. */
+async function connectPrinter(host, port, tries = CONNECT_TRIES) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await connectOnce(host, port, CONNECT_TIMEOUT_MS);
+    } catch (error) {
+      last = error;
+      if (i < tries - 1) await sleep(1_500);
+    }
+  }
+  throw new PrintError(connectionMessage(last, host, port), {
+    status: { status: "UNREACHABLE", detail: connectionMessage(last, host, port) },
+  });
+}
+
+/** Bytes received from the printer, consumed by matchers. */
+class Incoming {
+  constructor(socket) {
+    this.buf = [];
+    this.closed = false;
+    this.waiters = new Set();
+    socket.on("data", (d) => {
+      for (const b of d) this.buf.push(b);
+      for (const w of [...this.waiters]) w();
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      this.closed = true;
+      for (const w of [...this.waiters]) w();
+    });
+  }
+
+  take(match, timeoutMs) {
+    return new Promise((resolve) => {
+      let timer = null;
+      const finish = (value) => {
+        if (timer) clearTimeout(timer);
+        this.waiters.delete(attempt);
+        resolve(value);
+      };
+      const attempt = () => {
+        const value = match(this.buf);
+        if (value !== undefined) finish(value);
+        else if (this.closed) finish(null);
+      };
+      timer = setTimeout(() => finish(null), timeoutMs);
+      this.waiters.add(attempt);
+      attempt();
+    });
+  }
+}
+
+function write(socket, bytes) {
+  return new Promise((resolve, reject) =>
+    socket.write(bytes, (error) => (error ? reject(error) : resolve())),
+  );
+}
+
+function closeSocket(socket) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve();
+    }, 2_000);
+    socket.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.end();
+  });
+}
+
+/** Real-time state, or null when the printer does not answer status requests. */
+async function queryStatus(socket, incoming) {
+  const ask = async (n) => {
+    await write(socket, DLE_EOT(n));
+    return incoming.take(takeStatusByte, STATUS_TIMEOUT_MS);
+  };
+  const s1 = await ask(1);
+  if (s1 === null) return null;
+  const s2 = await ask(2);
+  const s4 = await ask(4);
+  const s3 = s2 !== null && (s2 & 0x40) !== 0 ? await ask(3) : null;
+  return classifyStatus({ s1, s2, s3, s4 });
+}
+
+/* ================================================================== transports */
+
+/** Printers that never confirmed a print (model without the function): not asked again. */
+const noConfirm = new Set();
+
+export async function printTcp(printer, bytes, onStatus) {
+  const socket = await connectPrinter(printer.host, printer.port);
+  const incoming = new Incoming(socket);
+  try {
+    let before = null;
+    if (printer.statusProtocol === "escpos-dle-eot") {
+      before = await queryStatus(socket, incoming);
+      if (before) onStatus(before);
+      if (before?.blocking) throw new PrintError(before.detail, { status: before });
+    }
+    await write(socket, bytes);
+    let confirmed = false;
+    let warning = before?.status === "PAPER_LOW" ? "Carta quasi finita." : null;
+    const askConfirm = printer.confirm === "escpos-process-id" && !noConfirm.has(printer.id);
+    if (askConfirm) {
+      const id = String(randomInt(1000, 10000));
+      // GS ( H fn48: the printer answers with this id once everything before it has been printed.
+      await write(
+        socket,
+        Buffer.from([0x1d, 0x28, 0x48, 0x06, 0x00, 0x30, 0x30, ...Buffer.from(id, "ascii")]),
+      );
+      confirmed = (await incoming.take(processIdMatcher(id), CONFIRM_TIMEOUT_MS)) === true;
+    }
+    if (!confirmed) {
+      // No confirmation: was the paper finished halfway? Otherwise this printer simply does not
+      // confirm, and is not asked again (no wait on every ticket).
+      const after = before ? await queryStatus(socket, incoming) : null;
+      if (after) onStatus(after);
+      if (after?.blocking) warning = `${after.detail} Controlla che la comanda sia uscita intera.`;
+      else if (askConfirm) noConfirm.add(printer.id);
+    }
+    return { confirmed, warning };
+  } finally {
+    await closeSocket(socket);
+  }
+}
+
+function printWindowsShare(printer, bytes, jobId) {
+  const tmp = path.join(os.tmpdir(), `dimsum-stampa-${jobId}.bin`);
+  fs.writeFileSync(tmp, bytes);
+  const dest = printer.target.startsWith("\\\\") ? printer.target : `\\\\localhost\\${printer.target}`;
+  return new Promise((resolve, reject) => {
+    execFile(
+      "cmd.exe",
+      ["/d", "/s", "/c", `"copy /b "${tmp}" "${dest}" >nul"`],
+      { windowsVerbatimArguments: true, timeout: 30_000, windowsHide: true },
+      (error, _stdout, stderr) => {
+        fs.rmSync(tmp, { force: true });
+        if (error)
+          reject(
+            new PrintError(
+              `Stampante condivisa "${printer.target}" non raggiungibile: controlla il nome di condivisione in Windows. ${String(stderr || "").trim()}`.trim(),
+              { status: { status: "UNREACHABLE", detail: `Condivisione "${printer.target}" non trovata.` } },
+            ),
+          );
+        else resolve({ confirmed: false, warning: null });
+      },
+    );
+  });
+}
+
+async function printDevice(printer, bytes) {
+  let handle;
+  try {
+    handle = await fs.promises.open(printer.target, "w");
+    await Promise.race([
+      handle.write(bytes),
+      sleep(30_000).then(() => {
+        throw new Error("timeout");
+      }),
+    ]);
+    return { confirmed: false, warning: null };
+  } catch (error) {
+    throw new PrintError(`Porta ${printer.target} non disponibile (${error.code ?? error.message}).`, {
+      status: { status: "UNREACHABLE", detail: `Porta ${printer.target} non disponibile.` },
+    });
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+function printBytes(printer, bytes, jobId, onStatus) {
+  if (printer.transport === "tcp") return printTcp(printer, bytes, onStatus);
+  if (printer.transport === "windows-share") {
+    if (process.platform !== "win32")
+      throw new PrintError("Le stampanti condivise funzionano solo su Windows.");
+    return printWindowsShare(printer, bytes, jobId);
+  }
+  if (printer.transport === "device") return printDevice(printer, bytes);
+  throw new PrintError(
+    `Collegamento "${printer.transport}" non supportato da questa versione: aggiorna DIMSUM Stampa.`,
+    {
+      retryable: false,
+    },
+  );
+}
+
+export async function probePrinter(printer) {
+  if (printer.transport !== "tcp" || printer.statusProtocol === "none") return null;
+  let socket;
+  try {
+    socket = await connectPrinter(printer.host, printer.port, 1);
+  } catch (error) {
+    return error.status ?? { status: "UNREACHABLE", detail: error.message };
+  }
+  try {
+    const status = await queryStatus(socket, new Incoming(socket));
+    return (
+      status ?? { status: "ONLINE", detail: "Raggiungibile in rete (stato della carta non disponibile)." }
+    );
+  } finally {
+    await closeSocket(socket);
+  }
+}
+
+/* ================================================================== local journal */
+
+/** Printed tickets (to never print one twice) and results not yet delivered to DIMSUM. */
+class Store {
+  constructor(dir) {
+    this.file = path.join(dir, "state.json");
+    this.journal = new Map();
+    this.outbox = [];
+    try {
+      const data = JSON.parse(fs.readFileSync(this.file, "utf8"));
+      const cutoff = Date.now() - JOURNAL_DAYS * 86_400_000;
+      for (const [id, at] of data.journal ?? []) if (at > cutoff) this.journal.set(id, at);
+      this.outbox = Array.isArray(data.outbox) ? data.outbox : [];
+    } catch {
+      /* first start */
+    }
+  }
+
+  save() {
+    const tmp = `${this.file}.tmp`;
+    const journal = [...this.journal.entries()].slice(-2000);
+    fs.writeFileSync(tmp, JSON.stringify({ journal, outbox: this.outbox }));
+    fs.renameSync(tmp, this.file);
+  }
+
+  printed(id) {
+    return this.journal.has(id);
+  }
+
+  /** Result to deliver; for a printed ticket the journal entry is saved in the same write. */
+  addResult(result, printed = false) {
+    if (printed) this.journal.set(result.jobId, Date.now());
+    this.outbox = this.outbox.filter((r) => r.jobId !== result.jobId);
+    this.outbox.push(result);
+    this.save();
+  }
+
+  ack(ids) {
+    if (!ids?.length) return;
+    const set = new Set(ids);
+    const before = this.outbox.length;
+    this.outbox = this.outbox.filter((r) => !set.has(r.jobId));
+    if (this.outbox.length !== before) this.save();
+  }
+}
+
+/* ================================================================== service */
+
+class Service {
+  constructor(config, dir) {
+    this.config = config;
+    this.dir = dir;
+    this.store = new Store(dir);
+    this.startedAt = new Date().toISOString();
+    this.printers = new Map();
+    this.statuses = new Map();
+    this.queues = new Map();
+    this.running = new Set();
+    /** Printers printing right now (not probed meanwhile). */
+    this.busy = new Set();
+    this.mode = "live";
+    this.agentName = null;
+    this.lastSync = null;
+    this.lastError = null;
+    this.stopping = false;
+    this.flushing = null;
+    this.flushTimer = null;
+    this.wakeLoop = null;
+  }
+
+  async call(body, timeoutMs) {
+    const url = new URL(SYNC_PATH, this.config.server);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.config.token}`,
+        "Content-Type": "application/json",
+        "User-Agent": `dimsum-stampa/${VERSION}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      /* not JSON */
+    }
+    if (!res.ok) {
+      const error = new Error(data?.error?.message ?? `Risposta del server ${res.status}`);
+      error.httpStatus = res.status;
+      error.retryAfter = Number(res.headers.get("retry-after")) || null;
+      throw error;
+    }
+    return data;
+  }
+
+  setStatus(printerId, status) {
+    const prev = this.statuses.get(printerId);
+    const changed = !prev || prev.status !== status.status || prev.detail !== (status.detail ?? null);
+    this.statuses.set(printerId, {
+      status: status.status,
+      detail: status.detail ?? null,
+      dirty: changed || prev.dirty,
+      at: Date.now(),
+    });
+    if (changed) {
+      const printer = this.printers.get(printerId);
+      log(
+        status.status === "ONLINE" ? "INFO" : "WARN",
+        `${printer?.name ?? printerId}: ${status.detail ?? "pronta"}`,
+      );
+      this.flushSoon();
+    }
+  }
+
+  body(extra) {
+    const statuses = [];
+    for (const [printerId, s] of this.statuses)
+      if (s.dirty && this.printers.has(printerId))
+        statuses.push({ printerId, status: s.status, detail: s.detail });
+    return {
+      agent: {
+        version: VERSION,
+        hostname: os.hostname().slice(0, 120),
+        platform: `${os.type()} ${os.release()} · Node ${process.versions.node}`.slice(0, 80),
+        startedAt: this.startedAt,
+      },
+      statuses,
+      results: this.store.outbox.slice(0, 100),
+      ...extra,
+    };
+  }
+
+  absorb(sent, response) {
+    this.store.ack(response.acked);
+    for (const s of sent.statuses) {
+      const current = this.statuses.get(s.printerId);
+      if (current && current.status === s.status && current.detail === s.detail) current.dirty = false;
+    }
+    if (Array.isArray(response.printers)) {
+      const ids = new Set(response.printers.map((p) => p.id));
+      for (const p of response.printers) {
+        const before = this.printers.get(p.id);
+        this.printers.set(p.id, p);
+        // New printer or new address: check it now, so the back office shows its state at once.
+        const moved =
+          !before ||
+          before.host !== p.host ||
+          before.port !== p.port ||
+          before.target !== p.target ||
+          before.transport !== p.transport;
+        if (moved) {
+          this.statuses.delete(p.id);
+          void this.probeOne(p);
+        }
+      }
+      for (const id of [...this.printers.keys()]) if (!ids.has(id)) this.printers.delete(id);
+    }
+    if (response.agent?.name && response.agent.name !== this.agentName) {
+      this.agentName = response.agent.name;
+      log("INFO", `Collegato a DIMSUM come "${this.agentName}".`);
+    }
+    this.lastSync = new Date();
+    this.lastError = null;
+    for (const job of response.jobs ?? []) this.enqueue(job);
+    if (response.next?.mode) this.mode = response.next.mode;
+    if (response.latestVersion) void this.maybeUpdate(response.latestVersion);
+  }
+
+  /** Results are sent right away (not at the next long poll), so the kitchen sees them at once. */
+  flushSoon() {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flush();
+    }, 150);
+  }
+
+  async flush() {
+    if (this.flushing) return this.flushing;
+    const sent = this.body({ claim: false, wait: false });
+    if (sent.results.length === 0 && sent.statuses.length === 0) return;
+    this.flushing = this.call(sent, SHORT_TIMEOUT_MS)
+      .then((res) => {
+        this.absorb(sent, { ...res, jobs: [] });
+        // Results that arrived while this one was on its way go right after.
+        const delivered = new Set(sent.results.map((r) => r.jobId));
+        if (this.store.outbox.some((r) => !delivered.has(r.jobId))) this.flushSoon();
+      })
+      .catch((error) => log("WARN", `Esito non inviato, riprovo: ${error.message}`))
+      .finally(() => {
+        this.flushing = null;
+      });
+    return this.flushing;
+  }
+
+  enqueue(job) {
+    if (this.running.has(job.id)) return;
+    this.running.add(job.id);
+    const previous = this.queues.get(job.printerId) ?? Promise.resolve();
+    const next = previous
+      .then(() => this.runJob(job))
+      .catch((error) => log("ERROR", `Errore imprevisto: ${error.stack ?? error}`))
+      .finally(() => this.running.delete(job.id));
+    this.queues.set(job.printerId, next);
+  }
+
+  async runJob(job) {
+    const printer = this.printers.get(job.printerId);
+    const label = job.kind === "TEST" ? "prova di stampa" : `comanda ${job.id.slice(-6)}`;
+    let result;
+    if (this.store.printed(job.id)) {
+      // Printed already, the result had not reached DIMSUM: confirm without printing again.
+      result = { jobId: job.id, ok: true, duplicate: true };
+      log("INFO", `${label}: già stampata, non la ristampo.`);
+    } else if (!printer) {
+      result = {
+        jobId: job.id,
+        ok: false,
+        retryable: true,
+        error: "Stampante non configurata su questo computer.",
+      };
+    } else {
+      this.busy.add(printer.id);
+      try {
+        const out = await printBytes(printer, Buffer.from(job.data, "base64"), job.id, (s) =>
+          this.setStatus(printer.id, s),
+        );
+        result = { jobId: job.id, ok: true, confirmed: out.confirmed, warning: out.warning ?? null };
+        // Journal + result in one atomic write: never "printed" without its result, or vice versa.
+        this.store.addResult(result, true);
+        if (!this.statuses.has(printer.id) || printer.statusProtocol === "none")
+          this.setStatus(printer.id, { status: "ONLINE", detail: null });
+        log(
+          "INFO",
+          `${label} stampata su "${printer.name}"${out.confirmed ? " (confermata dalla stampante)" : ""}.`,
+        );
+      } catch (error) {
+        if (error.status) this.setStatus(printer.id, error.status);
+        result = {
+          jobId: job.id,
+          ok: false,
+          retryable: error.retryable !== false,
+          error: String(error.message).slice(0, 480),
+        };
+        log("WARN", `${label} non stampata su "${printer.name}": ${error.message}`);
+      } finally {
+        this.busy.delete(printer.id);
+      }
+    }
+    if (!result.ok || result.duplicate) this.store.addResult(result);
+    this.flushSoon();
+  }
+
+  async probeOne(printer) {
+    if (this.stopping || this.busy.has(printer.id)) return;
+    const status = await probePrinter(printer).catch(() => null);
+    // A ticket may have started meanwhile: its own reading wins.
+    if (status && !this.busy.has(printer.id)) this.setStatus(printer.id, status);
+  }
+
+  async probeAll() {
+    for (const printer of this.printers.values()) await this.probeOne(printer);
+  }
+
+  async syncLoop() {
+    let failures = 0;
+    while (!this.stopping) {
+      if (this.mode === "standby") await this.probeAll();
+      // The first call never waits: printers and waiting tickets arrive at once.
+      const sent = this.body({ claim: true, wait: this.mode === "live" && this.lastSync !== null });
+      let response;
+      try {
+        response = await this.call(sent, sent.wait ? LONG_POLL_TIMEOUT_MS : SHORT_TIMEOUT_MS);
+      } catch (error) {
+        failures++;
+        this.lastError = error.message;
+        let delay = Math.min(60_000, 2_000 * 2 ** Math.min(failures, 5)) + randomInt(0, 1_000);
+        if (error.httpStatus === 401) {
+          delay = 5 * 60_000;
+          log("ERROR", `${error.message} Crea una nuova chiave dal gestionale (Stampanti) e reinstalla.`);
+        } else if (error.retryAfter) {
+          delay = error.retryAfter * 1000;
+        } else if (failures === 1 || failures % 10 === 0) {
+          log(
+            "WARN",
+            `DIMSUM non raggiungibile (${error.message}): riprovo. Le stampe in attesa non si perdono.`,
+          );
+        }
+        await this.pause(delay);
+        continue;
+      }
+      if (failures > 0) log("INFO", "Di nuovo collegato a DIMSUM.");
+      failures = 0;
+      this.absorb(sent, response);
+      const delay = response.next?.delayMs ?? 0;
+      if (delay > 0) await this.pause(delay);
+    }
+  }
+
+  pause(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        resolve();
+      }
+      this.wakeLoop = done;
+    }).finally(() => {
+      this.wakeLoop = null;
+    });
+  }
+
+  async probeLoop() {
+    let lastFull = Date.now();
+    while (!this.stopping) {
+      await sleep(PROBE_BLOCKED_EVERY_MS);
+      // Paper changed, cover closed, printer back on: noticed within seconds, so the waiting
+      // tickets come out right away.
+      for (const printer of this.printers.values())
+        if (BLOCKED.has(this.statuses.get(printer.id)?.status)) await this.probeOne(printer).catch(() => {});
+      if (this.mode === "live" && Date.now() - lastFull >= PROBE_EVERY_MS) {
+        lastFull = Date.now();
+        await this.probeAll().catch(() => {});
+      }
+    }
+  }
+
+  async maybeUpdate(latest) {
+    if (this.updating || this.config.autoUpdate === false || !isNewer(latest, VERSION)) return;
+    // Only an installed copy updates itself (never a copy run from elsewhere).
+    if (path.resolve(path.dirname(SCRIPT)) !== path.resolve(this.dir)) return;
+    this.updating = true;
+    try {
+      const url = new URL(`/stampa/${SCRIPT_NAME}`, this.config.server);
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`download ${res.status}`);
+      const code = await res.text();
+      if (!code.includes(`export const VERSION = "${latest}"`)) throw new Error("versione inattesa");
+      const next = `${SCRIPT}.new`;
+      fs.writeFileSync(next, code);
+      await new Promise((resolve, reject) =>
+        execFile(process.execPath, ["--check", next], (error) => (error ? reject(error) : resolve())),
+      );
+      fs.copyFileSync(SCRIPT, `${SCRIPT}.prev`);
+      fs.renameSync(next, SCRIPT);
+      log("INFO", `Aggiornato alla versione ${latest}: riavvio.`);
+      await this.stop();
+      process.exit(EXIT_UPDATED);
+    } catch (error) {
+      log("WARN", `Aggiornamento non riuscito (${error.message}): continuo con la versione ${VERSION}.`);
+      this.updating = false;
+    }
+  }
+
+  statusPage() {
+    const printers = [...this.printers.values()].map((p) => ({
+      nome: p.name,
+      collegamento: p.transport === "tcp" ? `${p.host}:${p.port}` : p.target,
+      stato: this.statuses.get(p.id)?.status ?? "UNKNOWN",
+      dettaglio: this.statuses.get(p.id)?.detail ?? null,
+    }));
+    return {
+      versione: VERSION,
+      computer: this.agentName,
+      server: this.config.server,
+      modalita: this.mode === "live" ? "attivo" : "in attesa (locale chiuso)",
+      ultimoContatto: this.lastSync?.toISOString() ?? null,
+      ultimoErrore: this.lastError,
+      esitiDaInviare: this.store.outbox.length,
+      inStampa: this.running.size,
+      stampanti: printers,
+    };
+  }
+
+  startStatusServer() {
+    const port = Number(this.config.statusPort) || DEFAULT_STATUS_PORT;
+    const server = http.createServer((req, res) => {
+      const data = this.statusPage();
+      if (req.url?.startsWith("/stato.json")) {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(data, null, 2));
+        return;
+      }
+      const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+      const rows = data.stampanti
+        .map(
+          (p) =>
+            `<tr><td>${esc(p.nome)}</td><td>${esc(p.collegamento)}</td><td><b>${esc(p.stato)}</b></td><td>${esc(p.dettaglio)}</td></tr>`,
+        )
+        .join("");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="10">
+<title>DIMSUM Stampa</title><body style="font:15px system-ui;margin:24px;max-width:860px">
+<h1>DIMSUM Stampa ${esc(data.versione)}</h1>
+<p>Computer: <b>${esc(data.computer ?? "in collegamento…")}</b> · ${esc(data.modalita)}</p>
+<p>Ultimo contatto con DIMSUM: ${esc(data.ultimoContatto ?? "mai")}${data.ultimoErrore ? ` · <span style="color:#b00">${esc(data.ultimoErrore)}</span>` : ""}</p>
+<table border="1" cellpadding="8" style="border-collapse:collapse;width:100%"><tr><th>Stampante</th><th>Collegamento</th><th>Stato</th><th>Dettaglio</th></tr>${rows || '<tr><td colspan="4">Nessuna stampante assegnata a questo computer nel gestionale.</td></tr>'}</table>
+<p style="color:#666">Esiti da inviare: ${data.esitiDaInviare} · In stampa: ${data.inStampa} · Pagina aggiornata ogni 10 secondi.</p>`);
+    });
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => resolve(server));
+    });
+  }
+
+  async start() {
+    try {
+      this.httpServer = await this.startStatusServer();
+    } catch (error) {
+      if (error.code === "EADDRINUSE") {
+        log("WARN", "DIMSUM Stampa è già in esecuzione su questo computer.");
+        process.exit(EXIT_ALREADY_RUNNING);
+      }
+      log("WARN", `Pagina di stato non disponibile (${error.message}).`);
+    }
+    log("INFO", `DIMSUM Stampa ${VERSION} avviato. Server: ${this.config.server}. Cartella: ${this.dir}.`);
+    log("INFO", `Stato: http://localhost:${Number(this.config.statusPort) || DEFAULT_STATUS_PORT}`);
+    void this.probeLoop();
+    await this.syncLoop();
+  }
+
+  async stop() {
+    this.stopping = true;
+    this.wakeLoop?.();
+    const pending = [...this.queues.values()];
+    await Promise.race([Promise.allSettled(pending), sleep(10_000)]);
+    await this.flush().catch(() => {});
+    this.httpServer?.close();
+  }
+}
+
+export function isNewer(candidate, current) {
+  const a = String(candidate).split(".").map(Number);
+  const b = String(current).split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) > (b[i] || 0)) return true;
+    if ((a[i] || 0) < (b[i] || 0)) return false;
+  }
+  return false;
+}
+
+/* ================================================================== supervisor */
+
+/**
+ * Keeps the service running: restarts it if it stops, applies self-updates, and goes back to the
+ * previous version if a new one keeps crashing.
+ */
+async function supervise() {
+  let quickCrashes = 0;
+  let stopping = false;
+  let child = null;
+  const stop = () => {
+    stopping = true;
+    child?.kill("SIGTERM");
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  while (!stopping) {
+    const started = Date.now();
+    child = spawn(process.execPath, [SCRIPT, "servizio"], { stdio: "inherit", windowsHide: true });
+    const code = await new Promise((resolve) => child.once("exit", (c) => resolve(c ?? 0)));
+    if (stopping) break;
+    if (code === EXIT_ALREADY_RUNNING) {
+      console.error("DIMSUM Stampa è già in esecuzione: chiudo questa copia.");
+      process.exit(0);
+    }
+    if (code === EXIT_UPDATED) {
+      quickCrashes = 0;
+      continue;
+    }
+    quickCrashes = Date.now() - started < 60_000 ? quickCrashes + 1 : 0;
+    const previous = `${SCRIPT}.prev`;
+    if (quickCrashes >= 3 && fs.existsSync(previous)) {
+      console.error("La nuova versione non parte: torno alla versione precedente.");
+      fs.copyFileSync(previous, SCRIPT);
+      fs.rmSync(previous, { force: true });
+      quickCrashes = 0;
+    }
+    await sleep(Math.min(60_000, 3_000 * 2 ** Math.min(quickCrashes, 4)));
+  }
+}
+
+/* ================================================================== install / uninstall */
+
+function run(cmd, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { windowsHide: true, ...options }, (error, stdout, stderr) =>
+      resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr), error }),
+    );
+  });
+}
+
+function xmlEscape(s) {
+  return s.replace(
+    /[<>&'"]/g,
+    (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" })[c],
+  );
+}
+
+async function installWindows(dir, script) {
+  const xml = `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>DIMSUM Stampa: stampa automatica delle comande DIMSUM.</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled><Delay>PT20S</Delay></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${xmlEscape(process.execPath)}</Command>
+      <Arguments>"${xmlEscape(script)}" avvia</Arguments>
+      <WorkingDirectory>${xmlEscape(dir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>`;
+  const file = path.join(dir, "attivita.xml");
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, "utf16le")]));
+  await run("schtasks", ["/End", "/TN", TASK_NAME]);
+  const created = await run("schtasks", ["/Create", "/TN", TASK_NAME, "/XML", file, "/F"]);
+  fs.rmSync(file, { force: true });
+  if (!created.ok) {
+    throw new Error(
+      `Impossibile creare l'avvio automatico (${created.stderr.trim() || created.error?.message}). ` +
+        "Apri il Prompt dei comandi come amministratore e ripeti l'installazione.",
+    );
+  }
+  const started = await run("schtasks", ["/Run", "/TN", TASK_NAME]);
+  if (!started.ok) throw new Error(`Avvio non riuscito: ${started.stderr.trim()}`);
+}
+
+async function installLinux(dir, script) {
+  const unit = `[Unit]
+Description=DIMSUM Stampa (stampa automatica delle comande)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=${process.execPath} ${script} avvia
+WorkingDirectory=${dir}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`;
+  fs.writeFileSync(`/etc/systemd/system/${SYSTEMD_UNIT}.service`, unit);
+  for (const args of [["daemon-reload"], ["enable", SYSTEMD_UNIT], ["restart", SYSTEMD_UNIT]]) {
+    const r = await run("systemctl", args);
+    if (!r.ok) throw new Error(`systemctl ${args.join(" ")}: ${r.stderr.trim()}`);
+  }
+}
+
+function argValue(args, ...names) {
+  for (const name of names) {
+    const i = args.indexOf(name);
+    if (i >= 0 && args[i + 1]) return args[i + 1];
+    const eq = args.find((a) => a.startsWith(`${name}=`));
+    if (eq) return eq.slice(name.length + 1);
+  }
+  return null;
+}
+
+async function install(args) {
+  const server = argValue(args, "--server");
+  const token = argValue(args, "--chiave", "--token");
+  if (!server || !token) {
+    console.error("Uso: node dimsum-stampa.mjs installa --server https://… --chiave dps_…");
+    process.exit(2);
+  }
+  const url = new URL(server);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !local) throw new Error("Il server deve iniziare con https://");
+  if (!token.startsWith("dps_"))
+    throw new Error("La chiave deve iniziare con dps_ (copiala dal gestionale).");
+
+  console.log("Verifico il collegamento con DIMSUM…");
+  const probe = new Service({ server: url.origin, token }, os.tmpdir());
+  const res = await probe.call({ agent: { version: VERSION }, claim: false, wait: false }, SHORT_TIMEOUT_MS);
+  console.log(`OK: collegato come "${res.agent?.name ?? "computer di stampa"}".`);
+
+  const dir = defaultDir();
+  fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
+  const script = path.join(dir, SCRIPT_NAME);
+  if (path.resolve(SCRIPT) !== path.resolve(script)) fs.copyFileSync(SCRIPT, script);
+  const configFile = path.join(dir, "config.json");
+  const previous = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, "utf8")) : {};
+  fs.writeFileSync(configFile, JSON.stringify({ ...previous, server: url.origin, token }, null, 2), {
+    mode: 0o600,
+  });
+
+  if (process.platform === "win32") await installWindows(dir, script);
+  else if (process.platform === "linux") await installLinux(dir, script);
+  else {
+    console.log(`Avvio automatico non configurabile qui: avvia con  node "${script}" avvia`);
+    return;
+  }
+  console.log("");
+  console.log("Installato e avviato. DIMSUM Stampa partirà da solo a ogni accensione del computer.");
+  console.log(`Cartella: ${dir}`);
+  console.log(`Stato delle stampanti: http://localhost:${DEFAULT_STATUS_PORT}`);
+  console.log("Ora torna nel gestionale (Stampanti) e premi «Stampa di prova».");
+}
+
+async function uninstall() {
+  if (process.platform === "win32") {
+    await run("schtasks", ["/End", "/TN", TASK_NAME]);
+    const r = await run("schtasks", ["/Delete", "/TN", TASK_NAME, "/F"]);
+    console.log(r.ok ? "Avvio automatico rimosso." : `Nessuna attività da rimuovere (${r.stderr.trim()}).`);
+  } else if (process.platform === "linux") {
+    await run("systemctl", ["disable", "--now", SYSTEMD_UNIT]);
+    fs.rmSync(`/etc/systemd/system/${SYSTEMD_UNIT}.service`, { force: true });
+    await run("systemctl", ["daemon-reload"]);
+    console.log("Servizio rimosso.");
+  }
+  console.log(`I file restano in ${defaultDir()} (puoi cancellare la cartella).`);
+}
+
+/* ================================================================== diagnostics */
+
+const CP858 = {
+  à: 0x85,
+  è: 0x8a,
+  é: 0x82,
+  ì: 0x8d,
+  ò: 0x95,
+  ù: 0x97,
+  À: 0xb7,
+  È: 0xd4,
+  É: 0x90,
+  Ì: 0xde,
+  Ò: 0xe3,
+  Ù: 0xeb,
+  "€": 0xd5,
+};
+
+function textBytes(text) {
+  const out = [];
+  for (const ch of text) {
+    if (CP858[ch]) out.push(CP858[ch]);
+    else {
+      const plain = ch.normalize("NFD").replace(/\p{Mark}/gu, "");
+      for (const c of plain) out.push(c.charCodeAt(0) < 0x7f ? c.charCodeAt(0) : 0x3f);
+    }
+  }
+  return out;
+}
+
+export function localTestPage(host, port) {
+  const ESC = 0x1b;
+  const GS = 0x1d;
+  const line = (text, { center = false, big = false, bold = false } = {}) => [
+    ESC,
+    0x61,
+    center ? 1 : 0,
+    ESC,
+    0x45,
+    bold ? 1 : 0,
+    GS,
+    0x21,
+    big ? 0x11 : 0,
+    ...textBytes(text),
+    0x0a,
+  ];
+  return Buffer.from([
+    ESC,
+    0x40,
+    ESC,
+    0x74,
+    19,
+    ...line("DIMSUM", { center: true, big: true, bold: true }),
+    ...line("Prova dal computer", { center: true, bold: true }),
+    ...line(""),
+    ...line(`Stampante: ${host}:${port}`),
+    ...line(`Computer: ${os.hostname()}`),
+    ...line(`Data: ${new Date().toLocaleString("it-IT")}`),
+    ...line("Accenti: à è é ì ò ù €"),
+    ...line(""),
+    ...line("Il computer raggiunge la stampante.", { center: true }),
+    ...line("Ora collegala nel gestionale DIMSUM.", { center: true }),
+    ESC,
+    0x61,
+    0,
+    GS,
+    0x21,
+    0,
+    ESC,
+    0x45,
+    0,
+    GS,
+    0x56,
+    0x42,
+    0x00,
+  ]);
+}
+
+async function diagnoseStatus(host, port) {
+  const status = await probePrinter({
+    id: "diag",
+    host,
+    port,
+    transport: "tcp",
+    statusProtocol: "escpos-dle-eot",
+  });
+  console.log(`${host}:${port} → ${status.status}${status.detail ? ` · ${status.detail}` : ""}`);
+}
+
+async function diagnosePrint(host, port) {
+  const out = await printTcp(
+    {
+      id: "diag",
+      host,
+      port,
+      transport: "tcp",
+      statusProtocol: "escpos-dle-eot",
+      confirm: "escpos-process-id",
+    },
+    localTestPage(host, port),
+    (s) => console.log(`Stato: ${s.status}${s.detail ? ` · ${s.detail}` : ""}`),
+  );
+  console.log(
+    out.confirmed
+      ? "Stampata: la stampante ha confermato."
+      : `Inviata alla stampante${out.warning ? ` (${out.warning})` : ""}: controlla che sia uscita.`,
+  );
+}
+
+/** Looks for printers on the local networks (port 9100 open). */
+async function scan(port = 9100) {
+  const subnets = new Set();
+  for (const list of Object.values(os.networkInterfaces()))
+    for (const a of list ?? [])
+      if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254."))
+        subnets.add(a.address.split(".").slice(0, 3).join("."));
+  if (subnets.size === 0) {
+    console.log("Nessuna rete trovata: il computer è collegato?");
+    return;
+  }
+  for (const subnet of subnets) {
+    console.log(`Cerco stampanti in ${subnet}.0/24 (porta ${port})…`);
+    const hosts = Array.from({ length: 254 }, (_, i) => `${subnet}.${i + 1}`);
+    const found = [];
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: 64 }, async () => {
+        while (next < hosts.length) {
+          const host = hosts[next++];
+          try {
+            const socket = await connectOnce(host, port, 400);
+            await closeSocket(socket);
+            found.push(host);
+          } catch {
+            /* nothing there */
+          }
+        }
+      }),
+    );
+    found.sort((a, b) => Number(a.split(".")[3]) - Number(b.split(".")[3]));
+    if (found.length === 0) console.log("  nessuna stampante trovata.");
+    for (const host of found) console.log(`  ${host}:${port}  stampante di rete`);
+  }
+  console.log("");
+  console.log("Per sapere se è la stampante delle comande:  node dimsum-stampa.mjs stato <IP>");
+  console.log("(oppure stampa il foglio di stato: pulsantino sul retro della stampante, premuto 3 secondi).");
+}
+
+/* ================================================================== main */
+
+function help() {
+  console.log(`DIMSUM Stampa ${VERSION}
+
+  installa --server URL --chiave CHIAVE   installa e avvia il servizio (avvio automatico)
+  cerca                                   cerca le stampanti nella rete locale
+  prova IP [PORTA]                        stampa una prova direttamente (senza DIMSUM)
+  stato IP [PORTA]                        mostra lo stato della stampante
+  avvia                                   avvia il servizio in questa finestra
+  disinstalla                             toglie l'avvio automatico
+`);
+}
+
+async function runService() {
+  const dir = dataDir();
+  const config = readConfig(dir);
+  if (!config) {
+    console.error(`Nessuna configurazione in ${dir}: esegui prima "installa" con la chiave del gestionale.`);
+    process.exit(2);
+  }
+  fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
+  logFile = path.join(dir, "logs", "dimsum-stampa.log");
+  const service = new Service(config, dir);
+  const stop = async () => {
+    log("INFO", "Arresto…");
+    await service.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  process.on("unhandledRejection", (error) => log("ERROR", `Errore imprevisto: ${error?.stack ?? error}`));
+  await service.start();
+}
+
+async function main(argv) {
+  const [command = "avvia", ...args] = argv;
+  const major = Number(process.versions.node.split(".")[0]);
+  if (major < 18) {
+    console.error(
+      `Serve Node.js 18 o successivo (installato: ${process.versions.node}). Scaricalo da https://nodejs.org`,
+    );
+    process.exit(2);
+  }
+  switch (command) {
+    case "installa":
+    case "install":
+      return install(args);
+    case "disinstalla":
+    case "uninstall":
+      return uninstall();
+    case "avvia":
+    case "start":
+      return supervise();
+    case "servizio":
+      return runService();
+    case "prova":
+    case "test":
+      if (!args[0]) throw new Error("Indica l'indirizzo IP della stampante, es. prova 192.168.1.50");
+      return diagnosePrint(args[0], Number(args[1]) || 9100);
+    case "stato":
+    case "status":
+      if (!args[0]) throw new Error("Indica l'indirizzo IP della stampante, es. stato 192.168.1.50");
+      return diagnoseStatus(args[0], Number(args[1]) || 9100);
+    case "cerca":
+    case "scan":
+      return scan(Number(args[0]) || 9100);
+    case "--versione":
+    case "--version":
+      console.log(VERSION);
+      return;
+    default:
+      help();
+  }
+}
+
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    const a = fs.realpathSync(process.argv[1]);
+    const b = fs.realpathSync(SCRIPT);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  main(process.argv.slice(2)).catch((error) => {
+    console.error(error instanceof PrintError || error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

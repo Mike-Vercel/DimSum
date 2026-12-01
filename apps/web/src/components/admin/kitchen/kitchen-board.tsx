@@ -1,7 +1,16 @@
 "use client";
 
 import type { KitchenBoardDTO, KitchenColumnKey, KitchenItemDTO, KitchenOrderDTO } from "@dimsum/types";
-import { BellRing, CalendarClock, Maximize, Minimize, Volume2, VolumeX, WifiOff } from "lucide-react";
+import {
+  BellRing,
+  CalendarClock,
+  Maximize,
+  Minimize,
+  Printer,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toaster";
@@ -274,6 +283,8 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
     );
   };
 
+  const printAlerts = data.printAlerts ?? [];
+
   return (
     <div className={cn("flex min-h-dvh flex-col", alerts.flash && "animate-alert-flash")}>
       <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b border-line bg-canvas/95 px-4 py-3 backdrop-blur-md lg:px-6">
@@ -333,6 +344,24 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
           {fullscreen ? <Minimize className="size-4.5" /> : <Maximize className="size-4.5" />}
         </Button>
       </div>
+      {printAlerts.length ? (
+        <div role="status" className="space-y-1 border-b border-line bg-warning-soft/60 px-4 py-2.5 lg:px-6">
+          {printAlerts.map((a, i) => (
+            <p
+              key={`${a.printerId}-${i}`}
+              className={cn(
+                "flex items-center gap-2 text-body-sm font-semibold",
+                a.tone === "danger" ? "text-danger" : "text-warning",
+              )}
+            >
+              <Printer className="size-4 shrink-0" />
+              <span>
+                Stampante {a.printerName}: <span className="font-normal text-fg">{a.message}</span>
+              </span>
+            </p>
+          ))}
+        </div>
+      ) : null}
 
       {alerts.upcoming > 0 ? (
         <div className="flex items-center justify-center gap-2 bg-info-soft px-4 py-2 text-body-sm font-semibold text-info">

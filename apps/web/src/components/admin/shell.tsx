@@ -15,6 +15,7 @@ import {
   LogOut,
   MapPinned,
   Menu,
+  Printer,
   ReceiptText,
   ScrollText,
   Settings,
@@ -51,7 +52,7 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   permission: Permission;
-  badge?: "kitchen" | "support";
+  badge?: "kitchen" | "support" | "printing";
 }
 
 const NAV: { title: string; items: NavItem[] }[] = [
@@ -85,6 +86,13 @@ const NAV: { title: string; items: NavItem[] }[] = [
       { href: "/admin/orari", label: "Orari e chiusure", icon: Clock, permission: "hours:edit" },
       { href: "/admin/zone", label: "Zone di consegna", icon: MapPinned, permission: "zones:edit" },
       { href: "/admin/impostazioni", label: "Impostazioni", icon: Settings, permission: "settings:edit" },
+      {
+        href: "/admin/stampanti",
+        label: "Stampanti",
+        icon: Printer,
+        permission: "printing:manage",
+        badge: "printing",
+      },
     ],
   },
   {
@@ -134,6 +142,7 @@ function useBadges(role: Role) {
   return {
     kitchen: kitchen.data?.orders.filter((o) => isActionable(o, now)).length ?? 0,
     support: support.data ?? 0,
+    printing: kitchen.data?.printAlerts?.filter((a) => a.tone === "danger").length ?? 0,
   };
 }
 
@@ -188,7 +197,9 @@ function NavList({
                             "grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-micro font-bold",
                             badge === "kitchen"
                               ? "animate-pulse bg-red-500 text-white"
-                              : "bg-white/15 text-white",
+                              : badge === "printing"
+                                ? "bg-amber-400 text-ink-950"
+                                : "bg-white/15 text-white",
                             rail && "absolute -top-1 -right-1",
                           )}
                         >

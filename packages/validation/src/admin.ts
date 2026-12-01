@@ -444,3 +444,64 @@ export const loyaltyAdjustInput = z.object({
     .refine((n) => n !== 0),
   description: z.string().trim().min(3).max(140),
 });
+
+/* ------------------------------------------------------------------ printing */
+
+const hostname = z
+  .string()
+  .trim()
+  .min(1, "Indica l'indirizzo della stampante.")
+  .max(253)
+  .regex(
+    /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$|^\[?[0-9a-fA-F:]+\]?$/,
+    "Indirizzo IP o nome non valido.",
+  );
+
+export const printAgentInput = z.object({
+  name: z.string().trim().min(2, "Dai un nome al computer.").max(60),
+});
+
+export const printerInput = z
+  .object({
+    name: z.string().trim().min(2, "Dai un nome alla stampante.").max(40),
+    role: z.enum(["KITCHEN", "CASHIER", "BAR", "OTHER"]),
+    model: z.string().trim().min(2).max(60),
+    agentId: uuid.nullable(),
+    transport: z.enum(["tcp", "windows-share", "device"]),
+    host: hostname.nullable().default(null),
+    port: z.coerce.number().int().min(1).max(65535).default(9100),
+    /** Windows shared printer name, or Linux device path. */
+    target: z
+      .string()
+      .trim()
+      .max(120)
+      .regex(/^[^"<>|*?\r\n]+$/, "Nome non valido.")
+      .nullable()
+      .default(null),
+    paperWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+    columns: z.coerce.number().int().min(24).max(64).nullable().default(null),
+    codePage: z.enum(["cp858", "cp850", "wpc1252", "ascii"]).nullable().default(null),
+    copies: z.coerce.number().int().min(1).max(3).default(1),
+    showPrices: z.boolean().default(false),
+    autoPrint: z.boolean().default(true),
+    printCancellations: z.boolean().default(true),
+    categoryIds: z.array(uuid).max(100).default([]),
+    fulfillmentTypes: z.array(fulfillmentType).max(2).default([]),
+    statusCheck: z.boolean().default(true),
+    isEnabled: z.boolean().default(true),
+  })
+  .refine((p) => p.transport !== "tcp" || !!p.host, {
+    message: "Indica l'indirizzo IP della stampante.",
+    path: ["host"],
+  })
+  .refine((p) => p.transport === "tcp" || !!p.target, {
+    message: "Indica il nome della stampante condivisa o della porta.",
+    path: ["target"],
+  });
+
+export const printJobAction = z.object({ action: z.enum(["retry", "cancel"]) });
+
+export const orderPrintInput = z.object({
+  /** One printer, or every printer of the order when missing. */
+  printerId: uuid.nullable().default(null),
+});

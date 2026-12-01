@@ -1,0 +1,451 @@
+import "server-only";
+import { createHash, randomBytes } from "node:crypto";
+import { upcomingWindows } from "@dimsum/domain";
+import { printerModel } from "@dimsum/printing";
+import type { PrintAgent, Printer, PrinterStatus } from "@dimsum/db";
+import { z } from "zod";
+import { db } from "../../db";
+import { AppError } from "../../errors";
+import { logger } from "../../logger";
+import { hub, publish } from "../../realtime/bus";
+import { getRestaurantConfig, toScheduleConfig } from "../restaurant";
+import { renderJob } from "./render";
+
+/**
+ * Protocol of the local print service ("DIMSUM Stampa").
+ *
+ * The cloud cannot open connections into the restaurant network, so the print service calls out:
+ * POST /api/v1/print-agent/sync reports results and printer states, claims the waiting tickets and,
+ * while the restaurant is open, waits up to ~25 s for new ones (instant print on acceptance).
+ * While closed it checks every few minutes, letting the database sleep.
+ *
+ * Duplicates: a claimed ticket has a lease; if the result never arrives (connection lost after
+ * printing) the lease expires and the ticket is handed out again, and the print service recognises
+ * it from its local journal instead of printing it twice.
+ */
+
+export const AGENT_TOKEN_PREFIX = "dps_";
+/** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
+export const PRINT_AGENT_VERSION = "1.0.0";
+/** A claimed ticket is handed out again after this long without a result. */
+const LEASE_MS = 90_000;
+/** Longest wait for new tickets in one request (well under the function time limit). */
+const LONG_POLL_MS = 25_000;
+/** While closed, the print service checks for tickets this often. */
+export const STANDBY_MS = 15 * 60_000;
+/** Fully awake from this long before opening to this long after closing. */
+const LIVE_BEFORE_OPEN_MS = 60 * 60_000;
+const LIVE_AFTER_CLOSE_MS = 45 * 60_000;
+/** Fully awake for a while after the service starts (installation, first test print). */
+const LIVE_AFTER_START_MS = 30 * 60_000;
+/** Order tickets not printed within this time are given up (the kitchen has moved on). */
+const ORDER_TICKET_MAX_AGE_MS = 3 * 60 * 60_000;
+const TEST_TICKET_MAX_AGE_MS = 30 * 60_000;
+/** Answering within this time = online. */
+export const ONLINE_WINDOW_MS = LONG_POLL_MS + 65_000;
+
+export function hashAgentToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export function newAgentToken(): { token: string; hash: string; hint: string } {
+  const token = AGENT_TOKEN_PREFIX + randomBytes(24).toString("base64url");
+  return { token, hash: hashAgentToken(token), hint: token.slice(-4) };
+}
+
+export async function authenticateAgent(headers: Headers): Promise<PrintAgent> {
+  const auth = headers.get("authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token.startsWith(AGENT_TOKEN_PREFIX) || token.length > 100)
+    throw new AppError("UNAUTHENTICATED", "Chiave del computer di stampa mancante o non valida.");
+  const agent = await db.printAgent.findUnique({ where: { tokenHash: hashAgentToken(token) } });
+  if (!agent || agent.revokedAt)
+    throw new AppError(
+      "UNAUTHENTICATED",
+      "Chiave non valida: il computer è stato scollegato o la chiave rinnovata.",
+    );
+  return agent;
+}
+
+const STATUSES = [
+  "UNKNOWN",
+  "ONLINE",
+  "PAPER_LOW",
+  "PAPER_OUT",
+  "COVER_OPEN",
+  "OFFLINE",
+  "ERROR",
+  "UNREACHABLE",
+] as const;
+
+export const syncInput = z.object({
+  agent: z
+    .object({
+      version: z.string().max(40).optional(),
+      hostname: z.string().max(120).optional(),
+      platform: z.string().max(80).optional(),
+      startedAt: z.iso.datetime().optional(),
+    })
+    .default({}),
+  statuses: z
+    .array(
+      z.object({
+        printerId: z.uuid(),
+        status: z.enum(STATUSES),
+        detail: z.string().max(300).nullable().optional(),
+      }),
+    )
+    .max(50)
+    .default([]),
+  results: z
+    .array(
+      z.object({
+        jobId: z.uuid(),
+        ok: z.boolean(),
+        /** The printer confirmed the page came out. */
+        confirmed: z.boolean().optional(),
+        /** Already printed earlier (found in the local journal). */
+        duplicate: z.boolean().optional(),
+        error: z.string().max(500).nullable().optional(),
+        warning: z.string().max(300).nullable().optional(),
+        /** Worth trying again later (printer unreachable, out of paper...). */
+        retryable: z.boolean().optional(),
+      }),
+    )
+    .max(100)
+    .default([]),
+  /** Hand out waiting tickets. */
+  claim: z.boolean().default(true),
+  /** Wait for new tickets when there are none (only while the restaurant is open). */
+  wait: z.boolean().default(false),
+});
+export type SyncInput = z.infer<typeof syncInput>;
+
+/** What the print service needs to reach a printer. */
+function agentPrinter(p: Printer) {
+  const model = printerModel(p.model);
+  return {
+    id: p.id,
+    name: p.name,
+    transport: p.transport,
+    host: p.host,
+    port: p.port,
+    target: p.target,
+    statusProtocol: p.statusCheck ? model.capabilities.status : "none",
+    confirm: model.capabilities.confirm,
+  };
+}
+
+function backoffMs(attempts: number): number {
+  return Math.min(60_000, 5_000 * 2 ** Math.max(0, attempts - 1));
+}
+
+async function applyResults(agentId: string, results: SyncInput["results"], now: Date): Promise<string[]> {
+  const acked: string[] = [];
+  const changedOrders = new Set<string | null>();
+  for (const r of results) {
+    const job = await db.printJob.findFirst({
+      where: { id: r.jobId, printer: { agentId } },
+      select: {
+        id: true,
+        status: true,
+        attempts: true,
+        kind: true,
+        createdAt: true,
+        orderId: true,
+        printerId: true,
+      },
+    });
+    acked.push(r.jobId);
+    if (!job || job.status === "PRINTED") continue;
+    changedOrders.add(job.orderId);
+    if (r.ok) {
+      await db.printJob.update({
+        where: { id: job.id },
+        data: {
+          status: "PRINTED",
+          printedAt: now,
+          confirmed: !!r.confirmed,
+          warning: r.warning ?? (r.duplicate ? "Già stampata: risultato ricevuto in ritardo." : null),
+          lastError: null,
+          leaseUntil: null,
+        },
+      });
+      // A failed ticket of the same order and printer has now been printed: no longer an alert.
+      if (job.orderId && job.kind !== "ORDER_CANCELLED")
+        await db.printJob.updateMany({
+          where: {
+            orderId: job.orderId,
+            printerId: job.printerId,
+            status: "FAILED",
+            kind: { in: ["ORDER_AUTO", "ORDER_REPRINT"] },
+          },
+          data: { status: "CANCELLED", lastError: "Sostituita da una stampa riuscita." },
+        });
+      continue;
+    }
+    if (job.status === "CANCELLED" || job.status === "FAILED") continue;
+    const maxAge = job.kind === "TEST" ? TEST_TICKET_MAX_AGE_MS : ORDER_TICKET_MAX_AGE_MS;
+    const giveUp = !r.retryable || now.getTime() - job.createdAt.getTime() > maxAge;
+    await db.printJob.update({
+      where: { id: job.id },
+      data: giveUp
+        ? { status: "FAILED", lastError: r.error ?? "Stampa non riuscita.", leaseUntil: null }
+        : {
+            status: "PENDING",
+            lastError: r.error ?? "Stampa non riuscita, nuovo tentativo a breve.",
+            leaseUntil: null,
+            notBefore: new Date(now.getTime() + backoffMs(job.attempts)),
+          },
+    });
+  }
+  for (const orderId of changedOrders)
+    await publish(["kitchen"], { type: "print.updated", printerId: null, orderId });
+  return acked;
+}
+
+const BLOCKED_STATUSES = new Set(["PAPER_OUT", "COVER_OPEN", "OFFLINE", "ERROR", "UNREACHABLE"]);
+
+async function applyStatuses(agentId: string, statuses: SyncInput["statuses"], now: Date): Promise<void> {
+  if (statuses.length === 0) return;
+  const printers = await db.printer.findMany({
+    where: { agentId, id: { in: statuses.map((s) => s.printerId) } },
+    select: { id: true, status: true, statusDetail: true, statusAt: true },
+  });
+  for (const p of printers) {
+    const s = statuses.find((x) => x.printerId === p.id)!;
+    const detail = s.detail ?? null;
+    const changed = p.status !== s.status || p.statusDetail !== detail;
+    const stale = !p.statusAt || now.getTime() - p.statusAt.getTime() > 5 * 60_000;
+    if (!changed && !stale) continue;
+    await db.printer.update({
+      where: { id: p.id },
+      data: { status: s.status as PrinterStatus, statusDetail: detail, statusAt: now },
+    });
+    if (changed) await publish(["kitchen"], { type: "print.updated", printerId: p.id, orderId: null });
+    // Ready again (paper changed, switched back on): the waiting tickets go now, not after the backoff.
+    if (changed && BLOCKED_STATUSES.has(p.status) && !BLOCKED_STATUSES.has(s.status)) {
+      const { count } = await db.printJob.updateMany({
+        where: { printerId: p.id, status: "PENDING", notBefore: { gt: now } },
+        data: { notBefore: now },
+      });
+      if (count > 0) await publish([`print:${agentId}`], { type: "print.queued", agentId });
+    }
+  }
+}
+
+/** Gives up tickets that waited too long (computer off for hours): they show as "not printed". */
+export async function expireStaleJobs(now = new Date()): Promise<number> {
+  const orderCutoff = new Date(now.getTime() - ORDER_TICKET_MAX_AGE_MS);
+  const testCutoff = new Date(now.getTime() - TEST_TICKET_MAX_AGE_MS);
+  const stale = {
+    OR: [{ status: "PENDING" as const }, { status: "PRINTING" as const, leaseUntil: { lt: now } }],
+  };
+  const [orders, tests] = await db.$transaction([
+    db.printJob.updateMany({
+      where: { ...stale, kind: { not: "TEST" }, createdAt: { lt: orderCutoff } },
+      data: {
+        status: "FAILED",
+        lastError: "Non stampata entro 3 ore: il computer di stampa era spento o scollegato.",
+      },
+    }),
+    db.printJob.updateMany({
+      where: { ...stale, kind: "TEST", createdAt: { lt: testCutoff } },
+      data: { status: "FAILED", lastError: "Prova non stampata entro 30 minuti." },
+    }),
+  ]);
+  return orders.count + tests.count;
+}
+
+/** Hands out the waiting tickets of this print computer (or those whose lease expired). */
+async function claimJobs(agentId: string, printers: Printer[], now: Date) {
+  if (printers.length === 0) return [];
+  const claimable = {
+    printerId: { in: printers.map((p) => p.id) },
+    OR: [
+      { status: "PENDING" as const, notBefore: { lte: now } },
+      { status: "PRINTING" as const, leaseUntil: { lt: now } },
+    ],
+  };
+  const candidates = await db.printJob.findMany({
+    where: claimable,
+    orderBy: { createdAt: "asc" },
+    take: 10,
+    select: { id: true, printerId: true, orderId: true, kind: true, copies: true, attempts: true },
+  });
+  const jobs: { id: string; printerId: string; kind: string; orderId: string | null; data: string }[] = [];
+  for (const c of candidates) {
+    // Claimed only if still claimable: two requests of the same computer never get the same ticket.
+    const { count } = await db.printJob.updateMany({
+      where: { id: c.id, ...claimable },
+      data: {
+        status: "PRINTING",
+        leaseUntil: new Date(now.getTime() + LEASE_MS),
+        attempts: { increment: 1 },
+      },
+    });
+    if (count === 0) continue;
+    const printer = printers.find((p) => p.id === c.printerId)!;
+    try {
+      const data = await renderJob(c, printer);
+      if (!data) {
+        await db.printJob.update({
+          where: { id: c.id },
+          data: {
+            status: "CANCELLED",
+            lastError: "Nessun prodotto dell'ordine per questa stampante.",
+            leaseUntil: null,
+          },
+        });
+        continue;
+      }
+      jobs.push({ id: c.id, printerId: c.printerId, kind: c.kind, orderId: c.orderId, data });
+    } catch (error) {
+      logger.error("print job render failed", { error, jobId: c.id });
+      await db.printJob.update({
+        where: { id: c.id },
+        data: { status: "FAILED", lastError: "Impossibile preparare la comanda.", leaseUntil: null },
+      });
+    }
+  }
+  return jobs;
+}
+
+/** Opening windows of today and tomorrow (delivery and pickup together). */
+async function serviceWindows(now: Date) {
+  const config = await getRestaurantConfig();
+  const schedule = toScheduleConfig(config);
+  return [
+    ...upcomingWindows(schedule, "DELIVERY", now, 2),
+    ...upcomingWindows(schedule, "PICKUP", now, 2),
+  ].sort((a, b) => a.start.getTime() - b.start.getTime());
+}
+
+/** Restaurant open, about to open or just closed. */
+export async function isServiceTime(now = new Date()): Promise<{ live: boolean; nextLiveAt: Date | null }> {
+  const windows = await serviceWindows(now);
+  const t = now.getTime();
+  const live = windows.some(
+    (w) => t >= w.start.getTime() - LIVE_BEFORE_OPEN_MS && t <= w.end.getTime() + LIVE_AFTER_CLOSE_MS,
+  );
+  const next = windows.find((w) => w.start.getTime() - LIVE_BEFORE_OPEN_MS > t);
+  return { live, nextLiveAt: next ? new Date(next.start.getTime() - LIVE_BEFORE_OPEN_MS) : null };
+}
+
+async function agentMode(agent: PrintAgent, printerIds: string[], now: Date) {
+  const t = now.getTime();
+  if (agent.wakeUntil && agent.wakeUntil.getTime() > t) return { live: true, delayMs: 0 };
+  if (agent.startedAt && t - agent.startedAt.getTime() < LIVE_AFTER_START_MS)
+    return { live: true, delayMs: 0 };
+  const service = await isServiceTime(now);
+  if (service.live) return { live: true, delayMs: 0 };
+  // Tickets still waiting (retry later): come back when the next try is due.
+  const waiting = await db.printJob.findFirst({
+    where: { printerId: { in: printerIds }, status: { in: ["PENDING", "PRINTING"] } },
+    orderBy: { notBefore: "asc" },
+    select: { notBefore: true },
+  });
+  if (waiting) return { live: true, delayMs: Math.max(0, Math.min(60_000, waiting.notBefore.getTime() - t)) };
+  const untilLive = service.nextLiveAt ? service.nextLiveAt.getTime() - t : STANDBY_MS;
+  return { live: false, delayMs: Math.max(60_000, Math.min(STANDBY_MS, untilLive)) };
+}
+
+/**
+ * Listens for "tickets queued" before claiming, so a ticket queued between the claim and the wait
+ * is never missed. Without the realtime connection it falls back to short waits.
+ */
+async function workWaiter(agentId: string) {
+  let woke = false;
+  let wake: (() => void) | null = null;
+  let unsubscribe: (() => void) | null = null;
+  try {
+    unsubscribe = await hub.subscribe([`print:${agentId}`], () => {
+      woke = true;
+      wake?.();
+    });
+  } catch (error) {
+    logger.warn("print wait without realtime", { error });
+  }
+  return {
+    wait(ms: number, signal: AbortSignal): Promise<void> {
+      if (woke || signal.aborted) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          wake = null;
+          resolve();
+        };
+        const timer = setTimeout(done, unsubscribe ? ms : Math.min(ms, 3_000));
+        wake = done;
+        signal.addEventListener("abort", done, { once: true });
+      });
+    },
+    close() {
+      unsubscribe?.();
+    },
+  };
+}
+
+export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: AbortSignal) {
+  const now = new Date();
+  const startedAt = input.agent.startedAt ? new Date(input.agent.startedAt) : agent.startedAt;
+  const updated = await db.printAgent.update({
+    where: { id: agent.id },
+    data: {
+      lastSeenAt: now,
+      startedAt,
+      version: input.agent.version ?? agent.version,
+      hostname: input.agent.hostname ?? agent.hostname,
+      platform: input.agent.platform ?? agent.platform,
+    },
+  });
+  if (!agent.lastSeenAt || now.getTime() - agent.lastSeenAt.getTime() > ONLINE_WINDOW_MS)
+    await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
+
+  const acked = await applyResults(agent.id, input.results, now);
+  await applyStatuses(agent.id, input.statuses, now);
+  await expireStaleJobs(now);
+
+  const printers = await db.printer.findMany({
+    where: { agentId: agent.id, isEnabled: true },
+    orderBy: { position: "asc" },
+  });
+  const mode = await agentMode(
+    updated,
+    printers.map((p) => p.id),
+    now,
+  );
+
+  const canWait = input.claim && input.wait && mode.live && mode.delayMs === 0 && printers.length > 0;
+  const waiter = canWait ? await workWaiter(agent.id) : null;
+  let jobs: Awaited<ReturnType<typeof claimJobs>> = [];
+  try {
+    jobs = input.claim ? await claimJobs(agent.id, printers, now) : [];
+    if (waiter && jobs.length === 0) {
+      // A ticket waiting for its next try ends the wait when it is due.
+      const due = await db.printJob.findFirst({
+        where: { printerId: { in: printers.map((p) => p.id) }, status: "PENDING" },
+        orderBy: { notBefore: "asc" },
+        select: { notBefore: true },
+      });
+      const untilDue = due ? Math.max(1_000, due.notBefore.getTime() - Date.now() + 100) : LONG_POLL_MS;
+      await waiter.wait(Math.min(LONG_POLL_MS, untilDue), signal);
+      if (!signal.aborted) jobs = await claimJobs(agent.id, printers, new Date());
+    }
+  } finally {
+    waiter?.close();
+  }
+
+  return {
+    agent: { id: agent.id, name: agent.name },
+    latestVersion: PRINT_AGENT_VERSION,
+    printers: printers.map(agentPrinter),
+    jobs,
+    acked,
+    next: {
+      mode: mode.live ? ("live" as const) : ("standby" as const),
+      delayMs: jobs.length ? 0 : mode.delayMs,
+    },
+    serverTime: new Date().toISOString(),
+  };
+}

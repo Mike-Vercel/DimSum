@@ -1,0 +1,179 @@
+import "server-only";
+import {
+  CODE_PAGES,
+  cancellationTicket,
+  columnsFor,
+  orderTicket,
+  printerModel,
+  renderEscPos,
+  renderText,
+  testTicket,
+  type CodePage,
+  type TicketDocument,
+  type TicketOrder,
+} from "@dimsum/printing";
+import type { Printer, PrintJobKind, Prisma } from "@dimsum/db";
+import { db } from "../../db";
+import { getRestaurantConfig } from "../restaurant";
+
+/** Paper and character settings of a printer (model defaults unless overridden). */
+export function printerProfile(p: Pick<Printer, "model" | "paperWidthMm" | "columns" | "codePage">) {
+  const model = printerModel(p.model);
+  const codePage = (p.codePage ?? model.defaults.codePage) as CodePage;
+  return {
+    model,
+    columns: columnsFor(model, p.paperWidthMm, p.columns),
+    codePage,
+    codePageLabel: CODE_PAGES.find((c) => c.id === codePage)?.label ?? codePage,
+  };
+}
+
+export function connectionLabel(p: Pick<Printer, "transport" | "host" | "port" | "target">): string {
+  if (p.transport === "tcp") return `${p.host ?? "?"}:${p.port}`;
+  if (p.transport === "windows-share") return `Windows: ${p.target ?? "?"}`;
+  return p.target ?? "?";
+}
+
+const orderInclude = {
+  items: {
+    orderBy: { position: "asc" },
+    include: { modifiers: true, product: { select: { categoryId: true } } },
+  },
+  statusHistory: {
+    where: { command: { in: ["REJECT", "CANCEL"] } },
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: { note: true },
+  },
+} satisfies Prisma.OrderInclude;
+
+type LoadedOrder = NonNullable<Awaited<ReturnType<typeof loadOrder>>>;
+
+function loadOrder(orderId: string) {
+  return db.order.findUnique({ where: { id: orderId }, include: orderInclude });
+}
+
+function toTicketOrder(o: LoadedOrder): TicketOrder {
+  const street = [o.addressStreet, o.addressStreetNumber].filter(Boolean).join(" ");
+  const city = [o.addressPostalCode, o.addressCity, o.addressProvince].filter(Boolean).join(" ");
+  const address = o.addressFormatted ?? ([street, city].filter(Boolean).join(", ") || null);
+  const details = [
+    o.staircase && `Scala ${o.staircase}`,
+    o.floor && `Piano ${o.floor}`,
+    o.apartment && `Int. ${o.apartment}`,
+    o.intercom && `Citofono: ${o.intercom}`,
+  ].filter(Boolean);
+  return {
+    number: o.displayNumber,
+    fulfillment: o.fulfillmentType,
+    placedAt: o.placedAt,
+    confirmedAt: o.confirmedAt,
+    // Scheduled orders show their scheduled time instead.
+    readyBy:
+      o.confirmedAt && o.prepMinutes && !o.isScheduled
+        ? new Date(o.confirmedAt.getTime() + o.prepMinutes * 60_000)
+        : null,
+    scheduledFor: o.isScheduled ? o.scheduledFor : null,
+    customerName: o.customerName,
+    customerPhone: o.customerPhone,
+    address,
+    addressDetails: details.length ? details.join(" · ") : null,
+    riderNotes: o.riderNotes,
+    kitchenNotes: o.kitchenNotes,
+    items: o.items.map((i) => ({
+      quantity: i.quantity,
+      name: i.name,
+      code: i.posCode,
+      variant: i.variantName,
+      modifiers: i.modifiers.map((m) => ({
+        name: m.name,
+        quantity: m.quantity,
+        unitPriceCents: m.unitPriceCents,
+      })),
+      notes: i.notes,
+      lineTotalCents: i.lineTotalCents,
+      categoryId: i.product?.categoryId ?? null,
+    })),
+    paymentMethod: o.paymentMethod,
+    toCollectCents: o.paymentMethod === "ONLINE" ? null : o.totalCents,
+    subtotalCents: o.subtotalCents,
+    discountCents: o.discountCents,
+    couponCode: o.couponCode,
+    deliveryFeeCents: o.deliveryFeeCents,
+    serviceFeeCents: o.serviceFeeCents,
+    tipCents: o.tipCents,
+    totalCents: o.totalCents,
+  };
+}
+
+/** The ticket a job prints on its printer; null when the printer has nothing of the order. */
+export async function ticketFor(
+  job: { kind: PrintJobKind; orderId: string | null },
+  printer: Printer,
+  now = new Date(),
+): Promise<TicketDocument | null> {
+  const config = await getRestaurantConfig();
+  const profile = printerProfile(printer);
+  if (job.kind === "TEST") {
+    return testTicket({
+      restaurantName: config.name,
+      printerName: printer.name,
+      modelName: `${profile.model.brand} ${profile.model.name}`,
+      connection: connectionLabel(printer),
+      columns: profile.columns,
+      codePageLabel: profile.codePageLabel.split(" ")[0]!,
+      timeZone: config.timezone,
+      printedAt: now,
+    });
+  }
+  if (!job.orderId) return null;
+  const order = await loadOrder(job.orderId);
+  if (!order) return null;
+  const ctx = {
+    restaurantName: config.name,
+    station: printer.name,
+    showPrices: printer.showPrices,
+    categoryIds: printer.categoryIds.length ? printer.categoryIds : null,
+    timeZone: config.timezone,
+    printedAt: now,
+    reprint: job.kind === "ORDER_REPRINT",
+  };
+  const ticket = toTicketOrder(order);
+  if (job.kind === "ORDER_CANCELLED") {
+    return cancellationTicket(ticket, ctx, order.cancellationReason ?? order.statusHistory[0]?.note ?? null);
+  }
+  return orderTicket(ticket, ctx);
+}
+
+/** Printer bytes (base64) for a job, or null when there is nothing to print on that printer. */
+export async function renderJob(
+  job: { kind: PrintJobKind; orderId: string | null; copies: number },
+  printer: Printer,
+): Promise<string | null> {
+  const doc = await ticketFor(job, printer);
+  if (!doc) return null;
+  const profile = printerProfile(printer);
+  const bytes = renderEscPos(
+    doc,
+    { columns: profile.columns, codePage: profile.codePage, ...profile.model.capabilities },
+    job.kind === "ORDER_AUTO" || job.kind === "ORDER_REPRINT" ? job.copies : 1,
+  );
+  return Buffer.from(bytes).toString("base64");
+}
+
+/** Plain-text preview of what a printer prints for an order (or its test page). */
+export async function previewText(printer: Printer, orderId: string | null) {
+  const job = { kind: (orderId ? "ORDER_AUTO" : "TEST") as PrintJobKind, orderId };
+  const doc = await ticketFor(job, printer);
+  const profile = printerProfile(printer);
+  return {
+    text: doc
+      ? renderText(doc, {
+          columns: profile.columns,
+          codePage: profile.codePage,
+          bigText: profile.model.capabilities.bigText,
+        })
+      : "",
+    columns: profile.columns,
+  };
+}

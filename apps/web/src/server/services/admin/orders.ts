@@ -180,7 +180,7 @@ export function toAdminListItem(o: AdminOrderRow): AdminOrderListItemDTO {
 /** Live kitchen display: every order the kitchen or the riders still have to work on. */
 export async function getKitchenBoard(now = new Date()): Promise<KitchenBoardDTO> {
   // Fresh (uncached) configuration: a pause or a new prep time must show up immediately.
-  const [config, load, rows, riders] = await Promise.all([
+  const [config, load, rows, riders, printAlerts] = await Promise.all([
     loadRestaurantConfig(),
     loadLiveLoad(),
     db.order.findMany({
@@ -189,6 +189,8 @@ export async function getKitchenBoard(now = new Date()): Promise<KitchenBoardDTO
       orderBy: [{ receivedAt: "asc" }, { placedAt: "asc" }],
     }),
     ensureOwnerRiders().then(() => listRiders(now)),
+    // Printing problems never break the kitchen screen.
+    import("../printing/admin").then((m) => m.getPrintAlerts(now)).catch(() => []),
   ]);
   return {
     orders: rows.map((o) =>
@@ -204,6 +206,7 @@ export async function getKitchenBoard(now = new Date()): Promise<KitchenBoardDTO
       autoAcceptOrders: config.autoAcceptOrders,
     },
     status: computeServiceStatus(config, load, now),
+    printAlerts,
     serverTime: now.toISOString(),
   };
 }
