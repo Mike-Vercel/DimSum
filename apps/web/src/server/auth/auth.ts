@@ -15,7 +15,7 @@ import {
   verifyEmailEmail,
   welcomeEmail,
 } from "../email";
-import { appUrl, env, features } from "../env";
+import { appUrl, env, features, siteOrigins } from "../env";
 import { logger } from "../logger";
 import { ensureCustomerRecords, linkGuestOrders } from "../services/customers";
 import { awardSignupBonus } from "../services/loyalty";
@@ -40,7 +40,8 @@ function createAuth() {
     basePath: "/api/auth",
     secret: e.BETTER_AUTH_SECRET,
     database: prismaAdapter(getDb(), { provider: "postgresql" }),
-    trustedOrigins: [e.APP_URL, "dimsum://"],
+    // The old address keeps working for devices that installed the app from it.
+    trustedOrigins: [...siteOrigins(e), "dimsum://"],
 
     emailAndPassword: {
       enabled: true,
@@ -246,7 +247,10 @@ function createAuth() {
         allowedAttempts: 5,
         storeOTP: "hashed",
         sendVerificationOTP: async ({ email, otp }) => {
-          await sendEmail({ to: email, email: otpCodeEmail(await brandContext(), { code: otp, minutes: OTP_MINUTES }) });
+          await sendEmail({
+            to: email,
+            email: otpCodeEmail(await brandContext(), { code: otp, minutes: OTP_MINUTES }),
+          });
         },
       }),
       nextCookies(),

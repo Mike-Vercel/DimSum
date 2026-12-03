@@ -1,6 +1,6 @@
 import "server-only";
 import { createHmac } from "node:crypto";
-import { env } from "./env";
+import { env, siteOrigins } from "./env";
 
 /** Client IP as seen by the platform proxy (Vercel sets x-forwarded-for / x-real-ip). */
 export function clientIp(h: Headers): string {
@@ -13,13 +13,14 @@ export function privacyHash(value: string): string {
   return createHmac("sha256", env().HASH_SALT).update(value).digest("hex").slice(0, 32);
 }
 
+/** The request comes from one of the site's own addresses (APP_URL or its aliases). */
 export function sameOrigin(h: Headers): boolean {
-  const app = new URL(env().APP_URL);
+  const hosts = new Set(siteOrigins().map((o) => new URL(o).host));
   const origin = h.get("origin");
   if (origin) {
     try {
       const o = new URL(origin);
-      return o.host === app.host || (env().NODE_ENV !== "production" && o.hostname === "localhost");
+      return hosts.has(o.host) || (env().NODE_ENV !== "production" && o.hostname === "localhost");
     } catch {
       return false;
     }

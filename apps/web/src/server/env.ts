@@ -17,6 +17,12 @@ const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   VERCEL_ENV: z.enum(["development", "preview", "production"]).optional(),
   APP_URL: z.url().default("http://localhost:3000"),
+  /**
+   * Other addresses of the same site, still accepted for sign-in and back-office actions
+   * (comma separated): e.g. the old *.vercel.app address the restaurant installed the app from.
+   * Links and e-mails always use APP_URL.
+   */
+  APP_ALIASES: optional,
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
@@ -95,6 +101,18 @@ export function env(): ServerEnv {
 }
 
 export const isProduction = () => env().NODE_ENV === "production";
+
+/** Origins of the site: APP_URL first, then its aliases (invalid entries are ignored). */
+export function siteOrigins(e: Pick<ServerEnv, "APP_URL" | "APP_ALIASES"> = env()): string[] {
+  const origins = [e.APP_URL, ...(e.APP_ALIASES ?? "").split(",")].flatMap((value) => {
+    try {
+      return value.trim() ? [new URL(value.trim()).origin] : [];
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(origins)];
+}
 
 /** The payment simulator is never available on the production deployment. */
 function devPaymentsAllowed(e: ServerEnv): boolean {
