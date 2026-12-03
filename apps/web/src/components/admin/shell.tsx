@@ -167,8 +167,9 @@ function NavList({
             <p
               aria-hidden={rail || undefined}
               className={cn(
-                "overflow-hidden px-3 pb-2 text-micro font-semibold tracking-[0.14em] whitespace-nowrap text-white/40 uppercase transition-opacity duration-300 motion-reduce:transition-none",
-                rail && "opacity-0",
+                "max-h-8 overflow-hidden px-3 pb-2 text-micro font-semibold tracking-[0.14em] whitespace-nowrap text-white/40 uppercase transition-[opacity,max-height,padding] duration-300 motion-reduce:transition-none",
+                // Collapsed in the rail: fewer icons below the fold.
+                rail && "max-h-0 pb-0 opacity-0",
               )}
             >
               {group.title}
@@ -286,6 +287,9 @@ export function AdminShell({ viewer, children }: { viewer: AdminViewer; children
         data-theme="dark"
         className={cn(
           "sticky top-0 hidden h-dvh flex-col gap-8 overflow-x-hidden overflow-y-auto bg-ink-950 px-3 py-6 lg:flex",
+          // A scrollbar would take 15 of the rail's 72 px and push the icons off centre: the rail
+          // still scrolls (wheel, touch) without showing one.
+          rail && "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         )}
       >
         <Link href="/admin" className="relative block h-10 shrink-0" aria-label="Gestionale DIMSUM">
@@ -314,8 +318,8 @@ export function AdminShell({ viewer, children }: { viewer: AdminViewer; children
         <div
           inert={rail}
           className={cn(
-            "whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none",
-            rail && "opacity-0",
+            "max-h-60 overflow-hidden whitespace-nowrap transition-[opacity,max-height] duration-300 motion-reduce:transition-none",
+            rail && "max-h-0 opacity-0",
           )}
         >
           <AccountFooter viewer={viewer} />
