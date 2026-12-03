@@ -68,6 +68,29 @@ altre stampanti termiche ESC/POS si possono aggiungere.
   volta («Rinnova chiave» e di nuovo l'installazione; le stampanti restano collegate). Dalla
   1.3.0 l'aggiornamento è automatico, e se non riesce viene ritentato dopo qualche ora.
 
+### Stampante che cambia indirizzo e «Controllo stampanti…» (dalla 1.4.0)
+
+- **Indirizzo cambiato.** Quando una stampante di rete risponde, il servizio legge la sua scheda di
+  rete (MAC) dalla tabella degli indirizzi del computer (`arp -a`). La tiene in
+  `printers-mac.json` e la manda a DIMSUM (`Printer.macAddress`). Se la stampante non risponde
+  per 45 secondi, il servizio la cerca:
+  - prima nel suo blocco di indirizzi, poi nel resto della rete del locale;
+  - apre solo una connessione, senza mandare dati;
+  - se trova la stessa scheda a un altro indirizzo, aggiorna DIMSUM da solo (`moved` nella sync,
+    voce «printing.printer_moved» nel registro) e le comande in attesa partono subito.
+
+  Una scheda che compare a più indirizzi (un router) viene ignorata, e una stampante non passa mai
+  a un dispositivo con un'altra scheda. Se si cambia l'indirizzo a mano dal gestionale, la scheda
+  salvata si azzera e viene riletta.
+- **Controllo all'apertura.** Quando si apre il gestionale in orario di servizio compare
+  «Controllo stampanti…», una volta per apertura dell'app:
+  1. il gestionale chiede il controllo (`POST /api/v1/admin/printing/check`) e il computer di
+     stampa controlla subito ogni stampante, cercandola in rete se non risponde;
+  2. il computer manda tutti gli stati (`agent.checked`);
+  3. la finestra mostra «Stampanti pronte» e si chiude da sola, oppure elenca cosa sistemare.
+
+  I computer con una versione precedente alla 1.4.0 mostrano lo stato già noto.
+
 ## Configurazione nel ristorante: prima Epson TM-T20III
 
 ### 1. La stampante in rete
@@ -173,7 +196,7 @@ Aggiungi altre stampanti allo stesso computer. Per ognuna scegli:
 | Problema | Cosa fare |
 |---|---|
 | Computer «Non risponde» | Il computer è acceso e su internet? Riavvialo: il servizio riparte da solo. |
-| «La stampante … non risponde» | Stampante accesa e col cavo di rete? Indirizzo IP giusto (foglio di stato)? Sul computer: scorciatoia «Cerca stampanti» nella cartella di DIMSUM Stampa |
+| «La stampante … non risponde» | Stampante accesa e col cavo di rete? Se ha solo cambiato indirizzo, DIMSUM Stampa la ritrova da solo entro un minuto circa. Altrimenti: indirizzo IP giusto (foglio di stato)? Sul computer: scorciatoia «Cerca stampanti» nella cartella di DIMSUM Stampa |
 | Non conosco l'IP | Gestionale → Stampanti → «Cerca stampanti», foglio di stato (pulsantino sul retro, 3 secondi) o elenco del router |
 | Accenti sbagliati | Modifica → Avanzate → Tabella caratteri: prova PC850 o Windows-1252 |
 | Righe che vanno a capo male | Modifica → Avanzate → Caratteri per riga (80 mm = 48, 58 mm = 35) |

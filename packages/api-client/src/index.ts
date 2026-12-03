@@ -7,6 +7,7 @@
  */
 import type {
   PrintAgentKeyDTO,
+  PrinterCheckDTO,
   PrinterDTO,
   PrintingOverviewDTO,
   PrintJobDTO,
@@ -380,6 +381,11 @@ export function createApiClient(options: ApiClientOptions) {
           request<PrintPreviewDTO>("GET", `/admin/printing/printers/${id}/preview${qs({ orderId })}`),
         jobAction: (id: string, action: "retry" | "cancel") =>
           request<{ ok: true }>("POST", `/admin/printing/jobs/${id}`, { action }),
+        /** "Controllo stampanti…": ask the print computers to check every printer now. */
+        check: () =>
+          request<{ requestedAt: string; printers: number; live: boolean }>("POST", "/admin/printing/check"),
+        checkResult: (since: string, signal?: AbortSignal) =>
+          request<PrinterCheckDTO>("GET", `/admin/printing/check${qs({ since })}`, undefined, { signal }),
       },
       /** Combos: several dishes at a special price. */
       combos: {

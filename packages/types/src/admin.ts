@@ -663,3 +663,19 @@ export interface PrintAlertDTO {
   message: string;
   tone: "warning" | "danger";
 }
+
+/** "Controllo stampanti…" when the back office opens: every enabled printer, checked now. */
+export interface PrinterCheckDTO {
+  requestedAt: ISODateString;
+  /** Every print computer answered (or cannot be asked: off, or a version without the check). */
+  done: boolean;
+  printers: {
+    id: string;
+    name: string;
+    status: PrinterStatus;
+    ok: boolean;
+    message: string;
+  }[];
+  /** What needs a hand, in plain words (empty = all ready; final once `done`). */
+  problems: string[];
+}

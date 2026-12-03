@@ -4,6 +4,7 @@ import type {
   PrintAgentDTO,
   PrintAgentKeyDTO,
   PrintAlertDTO,
+  PrinterCheckDTO,
   PrinterDTO,
   PrintingOverviewDTO,
   PrintJobDTO,
@@ -20,6 +21,7 @@ import { publish } from "../../realtime/bus";
 import {
   ONLINE_WINDOW_MS,
   STANDBY_MS,
+  canCheck,
   canSelfUpdate,
   expireStaleJobs,
   isServiceTime,
@@ -301,8 +303,16 @@ export async function savePrinter(input: PrinterInput, actor: Viewer, id?: strin
   const printer = id
     ? await db.printer.update({
         where: { id },
-        // A new address: the old state no longer says anything.
-        data: connectionChanged ? { ...data, status: "UNKNOWN", statusDetail: null, statusAt: null } : data,
+        // A new address: the old state no longer says anything (nor the network card read there).
+        data: connectionChanged
+          ? {
+              ...data,
+              status: "UNKNOWN",
+              statusDetail: null,
+              statusAt: null,
+              ...(before?.host !== data.host ? { macAddress: null } : {}),
+            }
+          : data,
         include: { agent: true },
       })
     : await db.printer.create({
@@ -452,6 +462,72 @@ export async function listOrderPrints(orderId: string): Promise<{ jobs: PrintJob
 /* ------------------------------------------------------------------ kitchen alerts */
 
 /** What the kitchen must know about printing right now (shown on the kitchen screen). */
+/* ------------------------------------------------------------------ check when the app opens */
+
+/** Asks every print computer with enabled printers to check them now ("Controllo stampanti…"). */
+export async function requestPrinterCheck(
+  now = new Date(),
+): Promise<{ requestedAt: string; printers: number; live: boolean }> {
+  const printers = await db.printer.findMany({
+    where: { isEnabled: true },
+    select: { agentId: true, agent: { select: { revokedAt: true } } },
+  });
+  const agentIds = [
+    ...new Set(printers.flatMap((p) => (p.agentId && !p.agent?.revokedAt ? [p.agentId] : []))),
+  ];
+  // Restaurant closed: the print computers check in every few minutes, nothing to wait for.
+  const { live } = await isServiceTime(now);
+  if (live && agentIds.length) {
+    await db.printAgent.updateMany({ where: { id: { in: agentIds } }, data: { checkRequestedAt: now } });
+    await nudgeAgents(agentIds);
+  }
+  return { requestedAt: now.toISOString(), printers: printers.length, live };
+}
+
+export async function getPrinterCheck(since: Date, now = new Date()): Promise<PrinterCheckDTO> {
+  const printers = await db.printer.findMany({
+    where: { isEnabled: true },
+    include: { agent: true },
+    orderBy: { position: "asc" },
+  });
+  const problems: string[] = [];
+  const agents = new Map<string, PrintAgent>();
+  for (const p of printers) if (p.agent && !p.agent.revokedAt) agents.set(p.agent.id, p.agent);
+  const online = (a: PrintAgent) =>
+    !!a.lastSeenAt && now.getTime() - a.lastSeenAt.getTime() <= ONLINE_WINDOW_MS;
+  let done = true;
+  for (const a of agents.values()) {
+    if (!online(a)) {
+      problems.push(`Il computer di stampa "${a.name}" non risponde: è acceso e collegato a internet?`);
+      continue;
+    }
+    if (!canCheck(a.version)) {
+      if (a.version && !canSelfUpdate(a.version))
+        problems.push(
+          `"${a.name}" ha una versione vecchia di DIMSUM Stampa: reinstallala da Stampanti → Rinnova chiave.`,
+        );
+      continue;
+    }
+    if (!a.checkedAt || a.checkedAt < since) done = false;
+  }
+  const rows = printers.map((p) => {
+    const agent = p.agent && !p.agent.revokedAt ? p.agent : null;
+    const reachable = !!agent && online(agent);
+    const ok = reachable && (p.status === "ONLINE" || p.status === "PAPER_LOW");
+    const message = !agent
+      ? "Nessun computer di stampa collegato."
+      : !reachable
+        ? "Il computer di stampa non risponde."
+        : (p.statusDetail ?? STATUS_MESSAGE[p.status]);
+    // Final only once `done` (a state may still change meanwhile). A computer that does not answer
+    // is said once above, not once per printer.
+    if (!ok && (!agent || reachable)) problems.push(`${p.name}: ${message}`);
+    else if (ok && p.status === "PAPER_LOW") problems.push(`${p.name}: carta quasi finita.`);
+    return { id: p.id, name: p.name, status: p.status, ok, message };
+  });
+  return { requestedAt: since.toISOString(), done, printers: rows, problems };
+}
+
 export async function getPrintAlerts(now = new Date()): Promise<PrintAlertDTO[]> {
   const printers = await db.printer.findMany({
     where: { isEnabled: true },

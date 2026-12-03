@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import nodeFs, { readFileSync } from "node:fs";
 import net from "node:net";
+import nodeOs from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import http from "node:http";
@@ -10,6 +11,7 @@ const script = pathToFileURL(path.join(__dirname, "../../../../public/stampa/dim
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const agent: Record<string, any> = await import(/* @vite-ignore */ script);
 const {
+  Service,
   VERSION,
   classifyAsb,
   networkBlocks,
@@ -23,6 +25,8 @@ const {
   processIdMatcher,
   scanHosts,
   takeStatusByte,
+  normalizeMac,
+  parseArp,
 } = agent;
 
 const printer = (port: number, extra: Record<string, unknown> = {}) => ({
@@ -342,4 +346,162 @@ describe("print service: self-update", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 40_000);
+});
+
+describe("print service: printers that change address", () => {
+  const CARD = "00:26:ab:7c:01:51";
+
+  it("reads the address table of Windows (Italian), Linux and macOS", () => {
+    const windows = [
+      "",
+      "Interfaccia: 192.168.104.20 --- 0x7",
+      "  Indirizzo Internet    Indirizzo fisico      Tipo",
+      "  192.168.104.1         a4-91-b1-00-11-22     dinamico",
+      "  192.168.111.51        00-26-AB-7C-01-51     dinamico",
+      "  192.168.111.255       ff-ff-ff-ff-ff-ff     statico",
+      "  224.0.0.22            01-00-5e-00-00-16     statico",
+    ].join("\r\n");
+    const table = parseArp(windows);
+    expect(table.get("192.168.111.51")).toBe(CARD);
+    expect(table.get("192.168.104.1")).toBe("a4:91:b1:00:11:22");
+    expect(table.has("192.168.111.255")).toBe(false);
+    expect(table.has("224.0.0.22")).toBe(false);
+    expect(table.has("192.168.104.20")).toBe(false);
+
+    const linux = [
+      "IP address       HW type     Flags       HW address            Mask     Device",
+      "192.168.1.40     0x1         0x2         00:26:ab:7c:01:51     *        eth0",
+      "192.168.1.41     0x1         0x0         00:00:00:00:00:00     *        eth0",
+    ].join("\n");
+    expect([...parseArp(linux)]).toEqual([["192.168.1.40", CARD]]);
+
+    expect(
+      parseArp("? (192.168.1.40) at 0:26:ab:7c:1:51 on en0 ifscope [ethernet]").get("192.168.1.40"),
+    ).toBe(CARD);
+    expect(normalizeMac("FF-FF-FF-FF-FF-FF")).toBeNull();
+  });
+
+  it("ignores a card answering for several addresses (a router), it would match any", () => {
+    const table = parseArp(
+      ["10.0.0.5  aa-bb-cc-00-00-01  dinamico", "10.0.0.6  aa-bb-cc-00-00-01  dinamico"].join("\n"),
+    );
+    expect(table.size).toBe(0);
+  });
+
+  const service = () => {
+    const fs = nodeFs;
+    const dir = fs.mkdtempSync(path.join(nodeOs.tmpdir(), "dimsum-stampa-mac-"));
+    const svc = new Service({ server: "http://127.0.0.1:9", token: "dps_test" }, dir);
+    svc.probeOne = async () => {};
+    svc.flushSoon = () => {};
+    return { svc, dir, fs };
+  };
+  const bancone = {
+    id: "p1",
+    name: "Bancone",
+    host: "192.168.111.51",
+    port: 9100,
+    transport: "tcp",
+    statusProtocol: "escpos-dle-eot",
+    mac: CARD,
+  };
+
+  it("finds the printer again at its new address by its card and tells DIMSUM", async () => {
+    const { svc, dir, fs } = service();
+    try {
+      svc.printers.set("p1", { ...bancone });
+      const scanned: string[][] = [];
+      svc.tools = {
+        scanHosts: async (hosts: string[]) => {
+          scanned.push(hosts);
+          return hosts.includes("192.168.111.77") ? [{ host: "192.168.111.77", port: 9100 }] : [];
+        },
+        readArp: async () =>
+          new Map([
+            ["192.168.111.77", CARD],
+            ["192.168.111.80", "aa:bb:cc:dd:ee:01"],
+          ]),
+      };
+      svc.setStatus("p1", { status: "UNREACHABLE", detail: "non risponde" });
+      // Silent only for a moment: not searched yet (unless the back office asks).
+      expect(await svc.maybeRecover(svc.printers.get("p1"))).toBe(false);
+      expect(await svc.maybeRecover(svc.printers.get("p1"), { asked: true })).toBe(true);
+      expect(scanned[0]).toHaveLength(254); // its own block first
+      expect(svc.printers.get("p1").host).toBe("192.168.111.77");
+      const sent = svc.body({ claim: false, wait: false });
+      expect(sent.moved).toEqual([
+        { printerId: "p1", from: "192.168.111.51", host: "192.168.111.77", mac: CARD },
+      ]);
+
+      // DIMSUM has not applied it yet: the address found is kept.
+      svc.absorb(sent, { acked: [], printers: [{ ...bancone }], jobs: [] });
+      expect(svc.printers.get("p1").host).toBe("192.168.111.77");
+      // Applied: nothing more to report.
+      svc.absorb(svc.body({ claim: false, wait: false }), {
+        acked: [],
+        printers: [{ ...bancone, host: "192.168.111.77" }],
+        jobs: [],
+      });
+      expect(svc.body({ claim: false, wait: false }).moved).toBeUndefined();
+      // Remembered across restarts.
+      expect(JSON.parse(fs.readFileSync(path.join(dir, "printers-mac.json"), "utf8")).p1).toEqual({
+        mac: CARD,
+        host: "192.168.111.77",
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never moves a printer to a device with another card", async () => {
+    const { svc, dir, fs } = service();
+    try {
+      svc.printers.set("p1", { ...bancone });
+      svc.tools = {
+        scanHosts: async () => [{ host: "192.168.111.98", port: 9100 }],
+        readArp: async () => new Map([["192.168.111.98", "00:26:ab:00:00:98"]]),
+      };
+      svc.setStatus("p1", { status: "UNREACHABLE", detail: "non risponde" });
+      expect(await svc.maybeRecover(svc.printers.get("p1"), { asked: true })).toBe(false);
+      expect(svc.printers.get("p1").host).toBe("192.168.111.51");
+      expect(svc.body({ claim: false, wait: false }).moved).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("learns the card of a printer that answers and reports it once", async () => {
+    const { svc, dir, fs } = service();
+    try {
+      svc.printers.set("p1", { ...bancone, mac: null });
+      svc.tools = { scanHosts: async () => [], readArp: async () => new Map([["192.168.111.51", CARD]]) };
+      svc.setStatus("p1", { status: "ONLINE", detail: null });
+      await new Promise((r) => setTimeout(r, 20));
+      const sent = svc.body({ claim: false, wait: false });
+      expect(sent.macs).toEqual([{ printerId: "p1", host: "192.168.111.51", mac: CARD }]);
+      svc.absorb(sent, { acked: [], printers: [{ ...bancone }], jobs: [] });
+      expect(svc.body({ claim: false, wait: false }).macs).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks every printer when the back office asks and reports all states", async () => {
+    fake = await startFakePrinter();
+    const { svc, dir, fs } = service();
+    try {
+      svc.flush = async () => {};
+      svc.printers.set("p1", printer(fake.port));
+      svc.statuses.set("p1", { status: "ONLINE", detail: null, dirty: false, at: Date.now() });
+      await svc.runCheck();
+      const sent = svc.body({ claim: false, wait: false });
+      expect(sent.agent.checked).toBe(true);
+      expect(sent.statuses).toEqual([{ printerId: "p1", status: "ONLINE", detail: null }]);
+      expect(fake.printed().length).toBe(0);
+      svc.absorb(sent, { acked: [], jobs: [] });
+      expect(svc.body({ claim: false, wait: false }).agent.checked).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

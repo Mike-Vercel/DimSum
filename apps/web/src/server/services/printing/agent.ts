@@ -5,6 +5,7 @@ import { printerModel } from "@dimsum/printing";
 import type { PrintAgent, Printer, PrinterStatus } from "@dimsum/db";
 import { z } from "zod";
 import { db } from "../../db";
+import { audit } from "../../audit";
 import { AppError } from "../../errors";
 import { logger } from "../../logger";
 import { hub, publish } from "../../realtime/bus";
@@ -26,7 +27,7 @@ import { renderJob } from "./render";
 
 export const AGENT_TOKEN_PREFIX = "dps_";
 /** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
-export const PRINT_AGENT_VERSION = "1.3.0";
+export const PRINT_AGENT_VERSION = "1.4.0";
 /**
  * First version whose self-update works: older copies failed the syntax check of the download
  * and fetched it again at every contact. They are not offered updates (they must be reinstalled).
@@ -48,6 +49,24 @@ export function compareVersions(a: string, b: string): number {
 export function canSelfUpdate(version: string | null | undefined): boolean {
   return !!version && compareVersions(version, SELF_UPDATE_SINCE) >= 0;
 }
+
+/** First version that checks every printer on request ("Controllo stampanti…") and follows moved printers. */
+export const CHECK_SINCE = "1.4.0";
+
+export function canCheck(version: string | null | undefined): boolean {
+  return !!version && compareVersions(version, CHECK_SINCE) >= 0;
+}
+
+/** A printer may only be moved to an address of the restaurant network (never outside it). */
+export function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) return false;
+  const [a = 0, b = 0, , d = 0] = parts.map(Number);
+  if (d === 0 || d === 255) return false;
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
 /** A claimed ticket is handed out again after this long without a result. */
 const LEASE_MS = 90_000;
 /** Longest wait for new tickets in one request (well under the function time limit). */
@@ -108,8 +127,27 @@ export const syncInput = z.object({
       startedAt: z.iso.datetime().optional(),
       /** Searching the network right now (the request has arrived). */
       scanning: z.boolean().optional(),
+      /** The check asked for has been done: every printer state follows in `statuses`. */
+      checked: z.boolean().optional(),
     })
     .default({}),
+  /** Network card of each printer, read from the computer's address table. */
+  macs: z
+    .array(z.object({ printerId: z.uuid(), host: z.string().max(64), mac: z.string().regex(MAC) }))
+    .max(50)
+    .default([]),
+  /** Printers found again at a new address (same network card): DIMSUM updates them. */
+  moved: z
+    .array(
+      z.object({
+        printerId: z.uuid(),
+        from: z.string().max(64),
+        host: z.string().max(64),
+        mac: z.string().regex(MAC),
+      }),
+    )
+    .max(20)
+    .default([]),
   statuses: z
     .array(
       z.object({
@@ -169,6 +207,7 @@ function agentPrinter(p: Printer) {
     host: p.host,
     port: p.port,
     target: p.target,
+    mac: p.macAddress,
     statusProtocol: p.statusCheck ? model.capabilities.status : "none",
     confirm: model.capabilities.confirm,
   };
@@ -244,7 +283,60 @@ async function applyResults(agentId: string, results: SyncInput["results"], now:
 
 const BLOCKED_STATUSES = new Set(["PAPER_OUT", "COVER_OPEN", "OFFLINE", "ERROR", "UNREACHABLE"]);
 
-async function applyStatuses(agentId: string, statuses: SyncInput["statuses"], now: Date): Promise<void> {
+async function applyMacs(agentId: string, macs: SyncInput["macs"]): Promise<void> {
+  for (const m of macs) {
+    // Only for the address it was read at (the printer may have been edited meanwhile).
+    await db.printer.updateMany({
+      where: {
+        id: m.printerId,
+        agentId,
+        transport: "tcp",
+        host: m.host,
+        OR: [{ macAddress: null }, { NOT: { macAddress: m.mac } }],
+      },
+      data: { macAddress: m.mac },
+    });
+  }
+}
+
+/** The router gave a printer a new address: same network card, so it is the same printer. */
+async function applyMoves(agentId: string, moved: SyncInput["moved"]): Promise<void> {
+  for (const m of moved) {
+    if (!isPrivateIPv4(m.host) || m.host === m.from) continue;
+    const printer = await db.printer.findFirst({
+      where: { id: m.printerId, agentId, transport: "tcp", host: m.from },
+      select: { id: true, name: true, macAddress: true },
+    });
+    if (!printer || (printer.macAddress && printer.macAddress !== m.mac)) continue;
+    await db.printer.update({
+      where: { id: printer.id },
+      data: { host: m.host, macAddress: m.mac, status: "UNKNOWN", statusDetail: null, statusAt: null },
+    });
+    await audit({
+      actor: null,
+      action: "printing.printer_moved",
+      entityType: "Printer",
+      entityId: printer.id,
+      before: { host: m.from },
+      after: { host: m.host, mac: m.mac },
+    });
+    logger.info("printer found at a new address", { printerId: printer.id, from: m.from, to: m.host });
+    // The tickets that could not reach it go now, not after their next wait.
+    await db.printJob.updateMany({
+      where: { printerId: printer.id, status: "PENDING", notBefore: { gt: new Date() } },
+      data: { notBefore: new Date() },
+    });
+    await publish(["kitchen"], { type: "print.updated", printerId: printer.id, orderId: null });
+  }
+}
+
+async function applyStatuses(
+  agentId: string,
+  statuses: SyncInput["statuses"],
+  now: Date,
+  /** After a check: every state is recorded as fresh, even if unchanged. */
+  fresh = false,
+): Promise<void> {
   if (statuses.length === 0) return;
   const printers = await db.printer.findMany({
     where: { agentId, id: { in: statuses.map((s) => s.printerId) } },
@@ -254,7 +346,7 @@ async function applyStatuses(agentId: string, statuses: SyncInput["statuses"], n
     const s = statuses.find((x) => x.printerId === p.id)!;
     const detail = s.detail ?? null;
     const changed = p.status !== s.status || p.statusDetail !== detail;
-    const stale = !p.statusAt || now.getTime() - p.statusAt.getTime() > 5 * 60_000;
+    const stale = fresh || !p.statusAt || now.getTime() - p.statusAt.getTime() > 5 * 60_000;
     if (!changed && !stale) continue;
     await db.printer.update({
       where: { id: p.id },
@@ -436,8 +528,12 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
       hostname: input.agent.hostname ?? agent.hostname,
       platform: input.agent.platform ?? agent.platform,
       ...(input.discovered ? { discovered: input.discovered.printers, discoveredAt: now } : {}),
+      ...(input.agent.checked ? { checkedAt: now } : {}),
     },
   });
+  const checkPending = (a: { checkRequestedAt: Date | null; checkedAt: Date | null }) =>
+    !input.agent.checked && !!a.checkRequestedAt && (!a.checkedAt || a.checkRequestedAt > a.checkedAt);
+  const check = checkPending(updated);
   if (input.discovered) await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
   // The back office asked to search the network again.
   const scan =
@@ -448,7 +544,11 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
     await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
 
   const acked = await applyResults(agent.id, input.results, now);
-  await applyStatuses(agent.id, input.statuses, now);
+  await applyMacs(agent.id, input.macs);
+  await applyMoves(agent.id, input.moved);
+  await applyStatuses(agent.id, input.statuses, now, !!input.agent.checked);
+  if (input.agent.checked)
+    await publish(["kitchen"], { type: "print.updated", printerId: null, orderId: null });
   await expireStaleJobs(now);
 
   const printers = await db.printer.findMany({
@@ -462,11 +562,12 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
   );
 
   // Also without printers yet (just installed): it waits for one to be added instead of asking again.
-  const canWait = input.claim && input.wait && mode.live && mode.delayMs === 0 && !scan;
+  const canWait = input.claim && input.wait && mode.live && mode.delayMs === 0 && !scan && !check;
   const waiter = canWait ? await workWaiter(agent.id) : null;
   let jobs: Awaited<ReturnType<typeof claimJobs>> = [];
   let waited = false;
   let scanNow = scan;
+  let checkNow = check;
   try {
     jobs = input.claim ? await claimJobs(agent.id, printers, now) : [];
     if (waiter && jobs.length === 0) {
@@ -484,8 +585,9 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
         // Woken by a search request: say so now, not at the next call.
         const fresh = await db.printAgent.findUnique({
           where: { id: agent.id },
-          select: { scanRequestedAt: true, discoveredAt: true },
+          select: { scanRequestedAt: true, discoveredAt: true, checkRequestedAt: true, checkedAt: true },
         });
+        if (fresh) checkNow = checkPending(fresh);
         scanNow =
           !input.agent.scanning &&
           !!fresh?.scanRequestedAt &&
@@ -500,6 +602,8 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
     agent: { id: agent.id, name: agent.name },
     ...(canSelfUpdate(input.agent.version) ? { latestVersion: PRINT_AGENT_VERSION } : {}),
     scan: scanNow,
+    /** Check every printer now and report all their states ("Controllo stampanti…"). */
+    check: checkNow,
     /** The request waited for tickets (a quick answer after waiting is a wake-up, not a loop). */
     waited,
     printers: printers.map(agentPrinter),

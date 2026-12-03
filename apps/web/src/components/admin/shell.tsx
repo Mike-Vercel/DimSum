@@ -33,6 +33,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Logo, Mascot } from "@/components/brand/logo";
 import { Avatar } from "@/components/ui/misc";
 import { GlobalOrderAlert } from "./order-alert";
+import { PrinterCheck } from "./printer-check";
 import { api } from "@/lib/api";
 import { signOut } from "@/lib/auth-client";
 import { cn } from "@/lib/cn";
@@ -381,6 +382,8 @@ export function AdminShell({ viewer, children }: { viewer: AdminViewer; children
       </main>
       {/* The kitchen rings on its own; every other page gets the same alarm and a banner. */}
       <GlobalOrderAlert active={can(viewer.role, "orders:manage") && !pathname.startsWith("/admin/cucina")} />
+      {/* "Controllo stampanti…" once per app launch, during service hours. */}
+      <PrinterCheck enabled={can(viewer.role, "orders:read")} canManage={can(viewer.role, "printing:manage")} />
     </div>
   );
 }

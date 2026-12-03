@@ -1437,6 +1437,10 @@ model PrintAgent {
   discoveredAt    DateTime?
   /// The back office asked for a new search of the network.
   scanRequestedAt DateTime?
+  /// The back office ("Controllo stampanti…" when the app opens) asked to check every printer now.
+  checkRequestedAt DateTime?
+  /// The last check asked for has been done (statuses reported right after).
+  checkedAt       DateTime?
   revokedAt  DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
@@ -1457,6 +1461,9 @@ model Printer {
   transport          String            @default("tcp")
   host               String?
   port               Int               @default(9100)
+  /// Network card of the printer (learned by the print computer): if the router gives the printer a
+  /// new address, the print computer finds it again by this and updates `host` by itself.
+  macAddress         String?
   /// Windows shared printer name or Linux device path.
   target             String?
   paperWidthMm       Int               @default(80)

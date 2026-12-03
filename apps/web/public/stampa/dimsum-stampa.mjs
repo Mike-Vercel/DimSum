@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";
 const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = "dimsum-stampa.mjs";
 const TASK_NAME = "DIMSUM Stampa";
@@ -50,6 +50,13 @@ const STATUS_TIMEOUT_MS = 1_500;
 const CONNECT_TIMEOUT_MS = 4_000;
 const CONNECT_TRIES = 3;
 const JOURNAL_DAYS = 7;
+/** A printer silent for this long is looked for on the network by its network card (MAC). */
+const RECOVER_AFTER_MS = 45_000;
+/** At most one such search per printer this often (when the back office asks: every 2 minutes). */
+const RECOVER_EVERY_MS = 10 * 60_000;
+const RECOVER_ASKED_EVERY_MS = 2 * 60_000;
+/** The network card of a printer is read again at most this often. */
+const LEARN_EVERY_MS = 10 * 60_000;
 
 /* ================================================================== paths, config, logging */
 
@@ -511,6 +518,67 @@ export async function probePrinter(printer) {
   }
 }
 
+/* ================================================================== network cards (MAC) */
+
+/**
+ * "AA-BB-CC-DD-EE-FF", "aa:bb:…" or macOS "0:1b:…" → "aa:bb:cc:dd:ee:ff". Null for an empty,
+ * broadcast or multicast card (never a printer).
+ */
+export function normalizeMac(raw) {
+  const parts = String(raw).toLowerCase().split(/[:-]/);
+  if (parts.length !== 6 || parts.some((p) => !/^[0-9a-f]{1,2}$/.test(p))) return null;
+  const mac = parts.map((p) => p.padStart(2, "0")).join(":");
+  if (mac === "00:00:00:00:00:00") return null;
+  if (Number.parseInt(parts[0], 16) & 1) return null;
+  return mac;
+}
+
+/**
+ * This computer's address table (IP → network card), from "arp -a" (Windows, macOS) or
+ * /proc/net/arp (Linux). A card seen at several addresses is a router answering for others: it is
+ * left out, it would match any of them.
+ */
+export function parseArp(text) {
+  const table = new Map();
+  const seen = new Map();
+  for (const line of String(text).split(/\r?\n/)) {
+    const ip = line.match(/(?:^|[\s(])(\d{1,3}(?:\.\d{1,3}){3})(?=[\s)]|$)/);
+    const card = line.match(/(?:^|\s)([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})(?=\s|$)/i);
+    if (!ip || !card) continue;
+    const mac = normalizeMac(card[1]);
+    if (!mac || table.has(ip[1])) continue;
+    table.set(ip[1], mac);
+    seen.set(mac, (seen.get(mac) ?? 0) + 1);
+  }
+  for (const [ip, mac] of table) if (seen.get(mac) > 1) table.delete(ip);
+  return table;
+}
+
+export async function readArp() {
+  if (process.platform === "linux") {
+    try {
+      return parseArp(fs.readFileSync("/proc/net/arp", "utf8"));
+    } catch {
+      /* no /proc: use arp */
+    }
+  }
+  const out = await new Promise((resolve) =>
+    execFile(
+      "arp",
+      process.platform === "win32" ? ["-a"] : ["-an"],
+      { timeout: 5_000, windowsHide: true },
+      (error, stdout) => resolve(error ? "" : String(stdout)),
+    ),
+  );
+  return parseArp(out);
+}
+
+/** "192.168.111" for "192.168.111.52": searched first when the printer is not where it was. */
+export function blockOf(host) {
+  const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(String(host ?? ""));
+  return m ? m[1] : null;
+}
+
 /* ================================================================== local journal */
 
 /** Printed tickets (to never print one twice) and results not yet delivered to DIMSUM. */
@@ -559,7 +627,7 @@ class Store {
 
 /* ================================================================== service */
 
-class Service {
+export class Service {
   constructor(config, dir) {
     this.config = config;
     this.dir = dir;
@@ -584,6 +652,28 @@ class Service {
     this.scanning = false;
     /** No new self-update attempt before this time (after a failed one). */
     this.updateRetryAt = 0;
+    /** Network card of each printer (printer id → { mac, host }), kept across restarts. */
+    this.macFile = path.join(dir, "printers-mac.json");
+    this.macs = new Map();
+    try {
+      for (const [id, v] of Object.entries(JSON.parse(fs.readFileSync(this.macFile, "utf8"))))
+        if (v?.mac && v?.host) this.macs.set(id, { mac: v.mac, host: v.host });
+    } catch {
+      /* first start */
+    }
+    this.macReports = [];
+    this.reportedMacs = new Set();
+    this.lastLearn = new Map();
+    /** Printers found again at a new address, until DIMSUM has them (printer id → move). */
+    this.moves = new Map();
+    this.unreachableSince = new Map();
+    this.lastRecover = new Map();
+    this.recovering = new Set();
+    /** "Controllo stampanti…": the check asked by the back office is done, to be reported. */
+    this.checking = false;
+    this.checkDone = false;
+    /** Replaceable in tests. */
+    this.tools = { scanHosts, readArp };
   }
 
   async call(body, timeoutMs) {
@@ -623,6 +713,7 @@ class Service {
       dirty: changed || prev.dirty,
       at: Date.now(),
     });
+    this.afterStatus(printerId, status);
     if (changed) {
       const printer = this.printers.get(printerId);
       log(
@@ -645,10 +736,13 @@ class Service {
         platform: `${os.type()} ${os.release()} · Node ${process.versions.node}`.slice(0, 80),
         startedAt: this.startedAt,
         scanning: this.scanning || undefined,
+        checked: this.checkDone || undefined,
       },
       statuses,
       results: this.store.outbox.slice(0, 100),
       ...(this.discovery ? { discovered: this.discovery } : {}),
+      ...(this.macReports.length ? { macs: this.macReports.slice(0, 50) } : {}),
+      ...(this.moves.size ? { moved: [...this.moves.values()].slice(0, 20) } : {}),
       ...extra,
     };
   }
@@ -656,14 +750,25 @@ class Service {
   absorb(sent, response) {
     this.store.ack(response.acked);
     if (sent.discovered && this.discovery === sent.discovered) this.discovery = null;
+    if (sent.macs) this.macReports = this.macReports.filter((r) => !sent.macs.includes(r));
+    if (sent.agent?.checked) this.checkDone = false;
     if (response.scan) void this.searchNetwork();
+    if (response.check) void this.runCheck();
     for (const s of sent.statuses) {
       const current = this.statuses.get(s.printerId);
       if (current && current.status === s.status && current.detail === s.detail) current.dirty = false;
     }
     if (Array.isArray(response.printers)) {
       const ids = new Set(response.printers.map((p) => p.id));
-      for (const p of response.printers) {
+      for (const received of response.printers) {
+        let p = received;
+        const move = this.moves.get(p.id);
+        if (move) {
+          if (p.host === move.host) this.moves.delete(p.id); // DIMSUM has the new address
+          else if (p.host === move.from) p = { ...p, host: move.host }; // not yet: keep the one found
+          else this.moves.delete(p.id); // changed by hand in the meantime: that one wins
+        }
+        this.adoptMac(p);
         const before = this.printers.get(p.id);
         this.printers.set(p.id, p);
         // New printer or new address: check it now, so the back office shows its state at once.
@@ -703,7 +808,15 @@ class Service {
   async flush() {
     if (this.flushing) return this.flushing;
     const sent = this.body({ claim: false, wait: false });
-    if (sent.results.length === 0 && sent.statuses.length === 0 && !sent.discovered) return;
+    if (
+      sent.results.length === 0 &&
+      sent.statuses.length === 0 &&
+      !sent.discovered &&
+      !sent.macs &&
+      !sent.moved &&
+      !sent.agent.checked
+    )
+      return;
     this.flushing = this.call(sent, SHORT_TIMEOUT_MS)
       .then((res) => {
         this.absorb(sent, { ...res, jobs: [] });
@@ -808,6 +921,146 @@ class Service {
     for (const printer of this.printers.values()) await this.probeOne(printer);
   }
 
+  /* ---------------------------------------------------------------- printers that move */
+
+  afterStatus(printerId, status) {
+    const printer = this.printers.get(printerId);
+    if (!printer || printer.transport !== "tcp") return;
+    if (status.status === "UNREACHABLE") {
+      if (!this.unreachableSince.has(printerId)) this.unreachableSince.set(printerId, Date.now());
+      return;
+    }
+    this.unreachableSince.delete(printerId);
+    if (status.status !== "UNKNOWN") void this.learnMac(printer);
+  }
+
+  saveMacs() {
+    try {
+      fs.writeFileSync(this.macFile, JSON.stringify(Object.fromEntries(this.macs), null, 2));
+    } catch (error) {
+      log("WARN", `Schede di rete non salvate: ${error.message}`);
+    }
+  }
+
+  reportMac(printerId, { mac, host }) {
+    const key = `${printerId}|${mac}|${host}`;
+    if (this.reportedMacs.has(key)) return;
+    this.reportedMacs.add(key);
+    this.macReports.push({ printerId, host, mac });
+  }
+
+  /** What DIMSUM knows (e.g. after a reinstall) and what it is missing. */
+  adoptMac(p) {
+    if (p.transport !== "tcp") return;
+    const local = this.macs.get(p.id);
+    if (p.mac && (!local || local.host !== p.host || local.mac !== p.mac)) {
+      this.macs.set(p.id, { mac: p.mac, host: p.host });
+      this.saveMacs();
+    } else if (!p.mac && local && local.host === p.host) {
+      this.reportMac(p.id, local);
+    }
+  }
+
+  /** Reads the printer's network card from the address table, right after it answered. */
+  async learnMac(printer) {
+    const known = this.macs.get(printer.id);
+    if (known && known.host === printer.host) return;
+    if (Date.now() - (this.lastLearn.get(printer.id) ?? 0) < LEARN_EVERY_MS) return;
+    this.lastLearn.set(printer.id, Date.now());
+    const mac = (await this.tools.readArp().catch(() => new Map())).get(printer.host);
+    if (!mac || this.printers.get(printer.id)?.host !== printer.host) return;
+    this.macs.set(printer.id, { mac, host: printer.host });
+    this.saveMacs();
+    this.reportMac(printer.id, { mac, host: printer.host });
+    log("INFO", `${printer.name}: scheda di rete ${mac} (serve a ritrovarla se cambia indirizzo).`);
+    this.flushSoon();
+  }
+
+  /**
+   * The router gave the printer a new address (after a power cut, a new router…): it is found
+   * again by its network card and DIMSUM is updated, with no one touching anything. Only a
+   * connection is opened to the addresses of the network: nothing is sent to other devices.
+   */
+  async maybeRecover(printer, { asked = false } = {}) {
+    if (!printer || printer.transport !== "tcp" || this.stopping) return false;
+    const mac = this.macs.get(printer.id)?.mac ?? printer.mac;
+    const since = this.unreachableSince.get(printer.id);
+    if (!mac || !since || this.recovering.has(printer.id)) return false;
+    if (!asked && Date.now() - since < RECOVER_AFTER_MS) return false;
+    const every = asked ? RECOVER_ASKED_EVERY_MS : RECOVER_EVERY_MS;
+    if (Date.now() - (this.lastRecover.get(printer.id) ?? 0) < every) return false;
+    this.recovering.add(printer.id);
+    this.lastRecover.set(printer.id, Date.now());
+    try {
+      const own = blockOf(printer.host);
+      const others = localSubnets().filter((b) => b !== own);
+      let hit = null;
+      for (const blocks of [own ? [own] : [], others.slice(0, 8)]) {
+        if (blocks.length === 0) continue;
+        const hosts = blocks.flatMap((b) => Array.from({ length: 254 }, (_, i) => `${b}.${i + 1}`));
+        const open = await this.tools.scanHosts(hosts, [printer.port]);
+        const table = await this.tools.readArp();
+        hit = open.find((o) => table.get(o.host) === mac) ?? null;
+        if (hit) break;
+      }
+      if (!hit) {
+        log("WARN", `${printer.name}: non risponde e non è in rete con la sua scheda (${mac}). È accesa e collegata?`);
+        return false;
+      }
+      const current = this.printers.get(printer.id);
+      if (!current || hit.host === current.host) return false;
+      const from = current.host;
+      const moved = { ...current, host: hit.host };
+      this.printers.set(printer.id, moved);
+      this.moves.set(printer.id, { printerId: printer.id, from, host: hit.host, mac });
+      this.macs.set(printer.id, { mac, host: hit.host });
+      this.saveMacs();
+      this.unreachableSince.delete(printer.id);
+      this.statuses.delete(printer.id);
+      log("INFO", `${printer.name}: ha cambiato indirizzo (${from} → ${hit.host}), ritrovata dalla scheda di rete. Aggiorno DIMSUM.`);
+      await this.probeOne(moved);
+      this.flushSoon();
+      return true;
+    } catch (error) {
+      log("WARN", `Ricerca di ${printer.name} in rete non riuscita: ${error.message}`);
+      return false;
+    } finally {
+      this.recovering.delete(printer.id);
+    }
+  }
+
+  /** For printers not asked for their state: does a connection open? Nothing is sent. */
+  async reachability(printer) {
+    if (printer.transport !== "tcp") return null;
+    try {
+      await closeSocket(await connectOnce(printer.host, printer.port, CONNECT_TIMEOUT_MS));
+      return { status: "ONLINE", detail: null };
+    } catch (error) {
+      return { status: "UNREACHABLE", detail: connectionMessage(error, printer.host, printer.port) };
+    }
+  }
+
+  /** "Controllo stampanti…" (the back office has just been opened): every printer, now. */
+  async runCheck() {
+    if (this.checking || this.stopping) return;
+    this.checking = true;
+    try {
+      for (const printer of [...this.printers.values()]) {
+        if (this.busy.has(printer.id)) continue;
+        const status = (await probePrinter(printer).catch(() => null)) ?? (await this.reachability(printer));
+        if (!status || this.busy.has(printer.id)) continue;
+        this.setStatus(printer.id, status);
+        if (status.status === "UNREACHABLE") await this.maybeRecover(this.printers.get(printer.id), { asked: true });
+      }
+      for (const s of this.statuses.values()) s.dirty = true;
+      this.checkDone = true;
+      log("INFO", "Controllo delle stampanti chiesto dal gestionale: fatto.");
+      await this.flush();
+    } finally {
+      this.checking = false;
+    }
+  }
+
   async syncLoop() {
     let failures = 0;
     let quickEmptyStreak = 0;
@@ -876,8 +1129,12 @@ class Service {
       await sleep(PROBE_BLOCKED_EVERY_MS);
       // Paper changed, cover closed, printer back on: noticed within seconds, so the waiting
       // tickets come out right away.
-      for (const printer of this.printers.values())
-        if (BLOCKED.has(this.statuses.get(printer.id)?.status)) await this.probeOne(printer).catch(() => {});
+      for (const printer of [...this.printers.values()])
+        if (BLOCKED.has(this.statuses.get(printer.id)?.status)) {
+          await this.probeOne(printer).catch(() => {});
+          // Silent for a while: maybe the router gave it a new address.
+          if (this.statuses.get(printer.id)?.status === "UNREACHABLE") void this.maybeRecover(printer);
+        }
       if (this.mode === "live" && Date.now() - lastFull >= PROBE_EVERY_MS) {
         lastFull = Date.now();
         await this.probeAll().catch(() => {});
@@ -924,6 +1181,7 @@ class Service {
       collegamento: p.transport === "tcp" ? `${p.host}:${p.port}` : p.target,
       stato: this.statuses.get(p.id)?.status ?? "UNKNOWN",
       dettaglio: this.statuses.get(p.id)?.detail ?? null,
+      scheda: this.macs.get(p.id)?.mac ?? null,
     }));
     return {
       versione: VERSION,
@@ -951,7 +1209,7 @@ class Service {
       const rows = data.stampanti
         .map(
           (p) =>
-            `<tr><td>${esc(p.nome)}</td><td>${esc(p.collegamento)}</td><td><b>${esc(p.stato)}</b></td><td>${esc(p.dettaglio)}</td></tr>`,
+            `<tr><td>${esc(p.nome)}</td><td>${esc(p.collegamento)}${p.scheda ? `<br><small>${esc(p.scheda)}</small>` : ""}</td><td><b>${esc(p.stato)}</b></td><td>${esc(p.dettaglio)}</td></tr>`,
         )
         .join("");
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
