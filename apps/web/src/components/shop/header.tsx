@@ -1,6 +1,7 @@
 "use client";
 
-import { formatEuro } from "@dimsum/domain";
+import { formatEuro, isStaffRole } from "@dimsum/domain";
+import type { Role } from "@dimsum/types";
 import { LayoutDashboard, ShoppingBag, UserRound } from "lucide-react";
 import { motion, useAnimate } from "motion/react";
 import Link from "next/link";
@@ -50,7 +51,7 @@ function AccountButton({ className }: { className?: string }) {
 function StaffShortcut({ compact = false }: { compact?: boolean }) {
   const { data: session } = useSession();
   const role = (session?.user as { role?: string } | undefined)?.role;
-  if (role !== "STAFF" && role !== "ADMIN" && role !== "SUPER_ADMIN") return null;
+  if (!isStaffRole(role as Role | undefined)) return null;
   return (
     <Link
       href="/admin"

@@ -1,3 +1,4 @@
+import { isStaffRole } from "@dimsum/domain";
 import type { Role } from "@dimsum/types";
 
 /** Only same-site paths are accepted as post-login destinations (no open redirects). */
@@ -16,7 +17,7 @@ export function safeNext(value: string | null | undefined): string | null {
 /** Where each role lands after signing in when no destination was requested. */
 export function homeForRole(role: Role | string | null | undefined): string {
   if (role === "RIDER") return "/rider";
-  if (role === "STAFF" || role === "ADMIN" || role === "SUPER_ADMIN") return "/admin";
+  if (isStaffRole(role as Role)) return "/admin";
   return "/account";
 }
 

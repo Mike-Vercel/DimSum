@@ -25,8 +25,9 @@ export type Permission =
   | "printing:manage"
   | "rider:self";
 
-const STAFF_AND_UP: Role[] = ["STAFF", "ADMIN", "SUPER_ADMIN"];
-const ADMIN_AND_UP: Role[] = ["ADMIN", "SUPER_ADMIN"];
+// DEVELOPER (who builds the site) can do everything the owner can.
+const STAFF_AND_UP: Role[] = ["STAFF", "ADMIN", "SUPER_ADMIN", "DEVELOPER"];
+const ADMIN_AND_UP: Role[] = ["ADMIN", "SUPER_ADMIN", "DEVELOPER"];
 
 const MATRIX: Record<Permission, readonly Role[]> = {
   "orders:read": STAFF_AND_UP,
@@ -45,7 +46,7 @@ const MATRIX: Record<Permission, readonly Role[]> = {
   "loyalty:manage": ADMIN_AND_UP,
   "analytics:read": ADMIN_AND_UP,
   "support:manage": STAFF_AND_UP,
-  "staff:manage": ["SUPER_ADMIN"],
+  "staff:manage": ["SUPER_ADMIN", "DEVELOPER"],
   "audit:read": ADMIN_AND_UP,
   "printing:manage": ADMIN_AND_UP,
   "rider:self": ["RIDER"],

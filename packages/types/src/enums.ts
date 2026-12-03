@@ -11,6 +11,7 @@ export const Role = {
   STAFF: "STAFF",
   ADMIN: "ADMIN",
   SUPER_ADMIN: "SUPER_ADMIN",
+  DEVELOPER: "DEVELOPER",
 } as const;
 export type Role = (typeof Role)[keyof typeof Role];
 export const ROLES = values(Role);

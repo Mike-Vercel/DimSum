@@ -275,7 +275,8 @@ export async function notifyStaff(orderId: string, type: "NEW_ORDER" | "ORDER_ES
       data: { audience: "STAFF", orderId, type, category: "OPERATIONAL", title, body, url: `/admin/cucina` },
     });
     await pushTo(
-      { topic: "staff" },
+      // The developer's own devices never get the kitchen alerts: they do not work at the restaurant.
+      { topic: "staff", NOT: { user: { is: { role: "DEVELOPER" } } } },
       {
         title,
         body,

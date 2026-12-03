@@ -68,6 +68,8 @@ export async function listRiders(now = new Date()): Promise<AdminRiderDTO[]> {
   const config = await getRestaurantConfig();
   const since = dayStart(now, config.timezone);
   const riders = await db.rider.findMany({
+    // The developer is never a rider, even if a profile was created for them in the past.
+    where: { user: { role: { not: "DEVELOPER" } } },
     include: {
       user: { select: { email: true, disabledAt: true, role: true } },
       deliveries: {

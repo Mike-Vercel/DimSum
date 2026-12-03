@@ -1,5 +1,6 @@
 "use client";
 
+import { isStaffRole } from "@dimsum/domain";
 import type { LoyaltySummaryDTO, MeDTO, OrderSummaryDTO } from "@dimsum/types";
 import { Bike, ChefHat, ChevronRight, LogOut, MailWarning, Sparkles } from "lucide-react";
 import Link from "next/link";
@@ -63,7 +64,7 @@ export function AccountHome({
   const params = useSearchParams();
   const [sending, setSending] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const staff = me.role === "STAFF" || me.role === "ADMIN" || me.role === "SUPER_ADMIN";
+  const staff = isStaffRole(me.role);
 
   useEffect(() => {
     if (params.get("verificata")) {

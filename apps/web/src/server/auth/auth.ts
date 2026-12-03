@@ -27,6 +27,7 @@ const ROLE_LABELS: Record<string, string> = {
   STAFF: "staff",
   ADMIN: "amministratore",
   SUPER_ADMIN: "titolare",
+  DEVELOPER: "sviluppatore",
 };
 
 function createAuth() {

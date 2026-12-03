@@ -23,6 +23,9 @@ enum Role {
   STAFF
   ADMIN
   SUPER_ADMIN
+  /// Who builds and maintains the site: full access, but not part of the restaurant's team
+  /// (never a rider, no kitchen alerts).
+  DEVELOPER
 }
 
 enum FulfillmentType {

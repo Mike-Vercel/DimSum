@@ -18,6 +18,7 @@ import { formatOrderDate } from "@/lib/dates";
 import { AdminPage } from "../ui";
 
 const ROLE_LABEL: Record<Role, string> = {
+  DEVELOPER: "Sviluppatore",
   SUPER_ADMIN: "Titolare",
   ADMIN: "Amministratore",
   STAFF: "Staff",
@@ -27,7 +28,8 @@ const ROLE_LABEL: Record<Role, string> = {
 export const ROLE_HINT: Record<"STAFF" | "ADMIN" | "SUPER_ADMIN", string> = {
   STAFF: "Cucina, ordini, disponibilità del menu, rider e assistenza.",
   ADMIN: "Tutto, tranne la gestione del team: menu, prezzi, zone, orari, coupon, statistiche, rimborsi.",
-  SUPER_ADMIN: "Tutto, compresa la gestione del team: come il proprietario. Può anche consegnare (Consegno io).",
+  SUPER_ADMIN:
+    "Tutto, compresa la gestione del team: come il proprietario. Può anche consegnare (Consegno io).",
 };
 
 function NewMember({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -155,24 +157,31 @@ export function TeamManager({
               </p>
             </div>
             <div className="col-span-2 flex items-center gap-4 border-t border-line/70 pt-3 sm:col-span-1 sm:border-0 sm:pt-0">
-              <select
-                aria-label={`Ruolo di ${m.name}`}
-                value={m.role}
-                disabled={m.id === viewerId || update.isPending}
-                onChange={(e) =>
-                  update.mutate({
-                    id: m.id,
-                    input: { role: e.target.value as "STAFF" | "ADMIN" | "SUPER_ADMIN" },
-                  })
-                }
-                className="h-10 min-w-0 flex-1 rounded-full bg-surface-2 px-3 text-body-sm font-semibold ring-1 ring-line sm:w-40 sm:flex-none"
-              >
-                {(["STAFF", "ADMIN", "SUPER_ADMIN"] as const).map((r) => (
-                  <option key={r} value={r}>
-                    {ROLE_LABEL[r]}
-                  </option>
-                ))}
-              </select>
+              {m.role === "DEVELOPER" ? (
+                // Who builds the site: not a restaurant role, so it cannot be changed from here.
+                <span className="inline-flex h-10 min-w-0 flex-1 items-center rounded-full bg-surface-2 px-3 text-body-sm font-semibold ring-1 ring-line sm:w-40 sm:flex-none">
+                  {ROLE_LABEL.DEVELOPER}
+                </span>
+              ) : (
+                <select
+                  aria-label={`Ruolo di ${m.name}`}
+                  value={m.role}
+                  disabled={m.id === viewerId || update.isPending}
+                  onChange={(e) =>
+                    update.mutate({
+                      id: m.id,
+                      input: { role: e.target.value as "STAFF" | "ADMIN" | "SUPER_ADMIN" },
+                    })
+                  }
+                  className="h-10 min-w-0 flex-1 rounded-full bg-surface-2 px-3 text-body-sm font-semibold ring-1 ring-line sm:w-40 sm:flex-none"
+                >
+                  {(["STAFF", "ADMIN", "SUPER_ADMIN"] as const).map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_LABEL[r]}
+                    </option>
+                  ))}
+                </select>
+              )}
               <label className="flex shrink-0 items-center gap-2 text-body-sm whitespace-nowrap">
                 Attivo
                 <Switch

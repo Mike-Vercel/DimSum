@@ -77,7 +77,11 @@ export async function getDashboard(now = new Date()): Promise<DashboardDTO> {
       }),
       // Flagged by the escalation job, which counts a scheduled order only once it can be accepted.
       db.order.count({ where: { status: "RECEIVED", escalatedAt: { not: null } } }),
-      db.rider.groupBy({ by: ["availability"], where: { isActive: true }, _count: { _all: true } }),
+      db.rider.groupBy({
+        by: ["availability"],
+        where: { isActive: true, user: { role: { not: "DEVELOPER" } } },
+        _count: { _all: true },
+      }),
       db.order.findMany({
         where: REAL_ORDER,
         include: adminOrderInclude,

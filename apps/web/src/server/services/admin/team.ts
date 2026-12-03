@@ -130,7 +130,9 @@ export async function getCustomer(userId: string): Promise<AdminCustomerDetailDT
 
 /* ---------------------------------------------------------------- staff */
 
-const TEAM_ROLES: Role[] = ["STAFF", "ADMIN", "SUPER_ADMIN"];
+const TEAM_ROLES: Role[] = ["STAFF", "ADMIN", "SUPER_ADMIN", "DEVELOPER"];
+/** Team list order: owners first, the developer last. */
+const TEAM_ORDER: Role[] = ["SUPER_ADMIN", "ADMIN", "STAFF", "DEVELOPER"];
 
 export async function listStaff(): Promise<AdminStaffDTO[]> {
   const users = await db.user.findMany({
@@ -144,8 +146,9 @@ export async function listStaff(): Promise<AdminStaffDTO[]> {
       createdAt: true,
       sessions: { orderBy: { updatedAt: "desc" }, take: 1, select: { updatedAt: true } },
     },
-    orderBy: [{ role: "desc" }, { name: "asc" }],
+    orderBy: { name: "asc" },
   });
+  users.sort((a, b) => TEAM_ORDER.indexOf(a.role) - TEAM_ORDER.indexOf(b.role));
   return users.map((u) => ({
     id: u.id,
     name: u.name,
@@ -189,6 +192,8 @@ export async function updateStaff(
   await db.$transaction(async (tx) => {
     const user = await tx.user.findFirst({ where: { id: userId, role: { in: TEAM_ROLES } } });
     if (!user) throw notFound("Account");
+    if (user.role === "DEVELOPER" && input.role)
+      throw new AppError("FORBIDDEN", "Il ruolo dello sviluppatore non si cambia dal gestionale.");
     if (user.role === "SUPER_ADMIN" && (input.disabled || (input.role && input.role !== "SUPER_ADMIN"))) {
       const owners = await tx.user.count({
         where: { role: "SUPER_ADMIN", disabledAt: null, id: { not: userId } },

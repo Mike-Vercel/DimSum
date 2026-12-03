@@ -22,7 +22,7 @@ async function StaffGate({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Staff area: every page below is reachable only by STAFF, ADMIN and SUPER_ADMIN accounts. */
+/** Staff area: every page below is reachable only by STAFF, ADMIN, SUPER_ADMIN and DEVELOPER accounts. */
 export default function AdminLayout({ children }: LayoutProps<"/admin">) {
   return (
     <Suspense
