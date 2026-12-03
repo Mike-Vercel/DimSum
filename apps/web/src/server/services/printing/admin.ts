@@ -17,7 +17,14 @@ import { audit } from "../../audit";
 import { db } from "../../db";
 import { AppError } from "../../errors";
 import { publish } from "../../realtime/bus";
-import { ONLINE_WINDOW_MS, STANDBY_MS, expireStaleJobs, isServiceTime, newAgentToken } from "./agent";
+import {
+  ONLINE_WINDOW_MS,
+  STANDBY_MS,
+  canSelfUpdate,
+  expireStaleJobs,
+  isServiceTime,
+  newAgentToken,
+} from "./agent";
 import { nudgeAgents, queueReprint, queueTest } from "./queue";
 import { previewText, printerProfile } from "./render";
 
@@ -59,6 +66,7 @@ function toAgentDTO(
     lastSeenAt: a.lastSeenAt?.toISOString() ?? null,
     startedAt: a.startedAt?.toISOString() ?? null,
     version: a.version,
+    needsReinstall: !!a.version && !canSelfUpdate(a.version),
     hostname: a.hostname,
     platform: a.platform,
     createdAt: a.createdAt.toISOString(),

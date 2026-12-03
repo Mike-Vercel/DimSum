@@ -265,3 +265,81 @@ describe("print service: Epson fiscal printer (fpmate)", () => {
     }
   });
 });
+
+describe("print service: self-update", () => {
+  it("installs the version the server offers and restarts with it", async () => {
+    const { execFile } = await import("node:child_process");
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dimsum-stampa-update-"));
+    const source = readFileSync(new URL(script), "utf8");
+    const next = source.replace(`export const VERSION = "${VERSION}"`, 'export const VERSION = "9.9.9"');
+    const installed = path.join(dir, "dimsum-stampa.mjs");
+    fs.writeFileSync(installed, source);
+    // Left over by the failed updates of old versions: removed at start.
+    fs.writeFileSync(`${installed}.new`, "old");
+
+    const versions: string[] = [];
+    let downloads = 0;
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith("/stampa/dimsum-stampa.mjs")) {
+        downloads++;
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(next);
+        return;
+      }
+      let body = "";
+      req.on("data", (c: Buffer) => (body += c));
+      req.on("end", () => {
+        versions.push(String((JSON.parse(body || "{}") as { agent?: { version?: string } }).agent?.version));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            agent: { name: "Prova" },
+            latestVersion: "9.9.9",
+            scan: false,
+            waited: true,
+            printers: [],
+            jobs: [],
+            acked: [],
+            next: { mode: "standby", waitMs: 60_000 },
+            serverTime: new Date().toISOString(),
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as net.AddressInfo;
+    const statusPort = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, "127.0.0.1", () => {
+        const p = (probe.address() as net.AddressInfo).port;
+        probe.close(() => resolve(p));
+      });
+    });
+    fs.writeFileSync(
+      path.join(dir, "config.json"),
+      JSON.stringify({ server: `http://127.0.0.1:${port}`, token: "dps_test", statusPort }),
+    );
+
+    try {
+      // The service (without its supervisor) stops with the "updated" exit code.
+      const code = await new Promise<number | null>((resolve) => {
+        const child = execFile(process.execPath, [installed, "servizio"], {
+          env: { ...process.env, DIMSUM_STAMPA_DIR: dir },
+          timeout: 30_000,
+        });
+        child.on("exit", (c) => resolve(c));
+      });
+      expect(code).toBe(75);
+      expect(versions[0]).toBe(VERSION);
+      expect(downloads).toBe(1);
+      expect(readFileSync(installed, "utf8")).toContain('export const VERSION = "9.9.9"');
+      expect(readFileSync(`${installed}.prev`, "utf8")).toBe(source);
+      expect(fs.existsSync(`${installed}.new`)).toBe(false);
+      expect(fs.existsSync(path.join(dir, "dimsum-stampa.next.mjs"))).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+});

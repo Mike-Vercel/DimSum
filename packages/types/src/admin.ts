@@ -554,6 +554,8 @@ export interface PrintAgentDTO {
   lastSeenAt: ISODateString | null;
   startedAt: ISODateString | null;
   version: string | null;
+  /** Old version that cannot update itself: it must be installed again on that computer. */
+  needsReinstall: boolean;
   hostname: string | null;
   platform: string | null;
   createdAt: ISODateString;

@@ -24,6 +24,7 @@ import {
   RotateCw,
   Search,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -822,6 +823,17 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
                     </p>
                   </div>
                   <AgentState agent={a} standbyMinutes={data.standbyMinutes} />
+                  {a.needsReinstall ? (
+                    <div className="flex w-full items-start gap-2 rounded-xl bg-warning-soft px-3 py-2 text-body-sm">
+                      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                      <p>
+                        <span className="font-semibold">Versione da aggiornare a mano.</span> Questa versione
+                        non si aggiorna da sola: dal computer del locale premi «Rinnova chiave» e rifai
+                        l&apos;installazione. Le stampanti restano collegate e da lì in poi si aggiorna da
+                        sola.
+                      </p>
+                    </div>
+                  ) : null}
                   {a.discovered.some((d) => !d.printerName) ? (
                     <div className="flex w-full flex-wrap items-center gap-2 rounded-xl bg-info-soft/60 px-3 py-2 text-body-sm">
                       <span className="font-semibold">Trovate in rete:</span>

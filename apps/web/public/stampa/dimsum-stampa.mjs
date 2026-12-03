@@ -26,12 +26,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = "dimsum-stampa.mjs";
 const TASK_NAME = "DIMSUM Stampa";
 const SYSTEMD_UNIT = "dimsum-stampa";
 const DEFAULT_STATUS_PORT = 47913;
+/** A failed self-update is retried after this long (not at every contact with DIMSUM). */
+const UPDATE_RETRY_MS = 6 * 60 * 60_000;
 /** Exit codes understood by the supervisor. */
 const EXIT_UPDATED = 75;
 const EXIT_ALREADY_RUNNING = 73;
@@ -580,6 +582,8 @@ class Service {
     /** Network search result not yet delivered to DIMSUM. */
     this.discovery = null;
     this.scanning = false;
+    /** No new self-update attempt before this time (after a failed one). */
+    this.updateRetryAt = 0;
   }
 
   async call(body, timeoutMs) {
@@ -883,16 +887,19 @@ class Service {
 
   async maybeUpdate(latest) {
     if (this.updating || this.config.autoUpdate === false || !isNewer(latest, VERSION)) return;
+    if (Date.now() < this.updateRetryAt) return;
     // Only an installed copy updates itself (never a copy run from elsewhere).
     if (path.resolve(path.dirname(SCRIPT)) !== path.resolve(this.dir)) return;
     this.updating = true;
+    // The new copy keeps the .mjs extension: "node --check" refuses files it cannot classify
+    // (versions up to 1.2.0 wrote "dimsum-stampa.mjs.new" and could never update).
+    const next = path.join(path.dirname(SCRIPT), "dimsum-stampa.next.mjs");
     try {
       const url = new URL(`/stampa/${SCRIPT_NAME}`, this.config.server);
       const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!res.ok) throw new Error(`download ${res.status}`);
       const code = await res.text();
       if (!code.includes(`export const VERSION = "${latest}"`)) throw new Error("versione inattesa");
-      const next = `${SCRIPT}.new`;
       fs.writeFileSync(next, code);
       await new Promise((resolve, reject) =>
         execFile(process.execPath, ["--check", next], (error) => (error ? reject(error) : resolve())),
@@ -903,7 +910,10 @@ class Service {
       await this.stop();
       process.exit(EXIT_UPDATED);
     } catch (error) {
-      log("WARN", `Aggiornamento non riuscito (${error.message}): continuo con la versione ${VERSION}.`);
+      const reason = String(error.message).split(/\r?\n/)[0];
+      log("WARN", `Aggiornamento non riuscito (${reason}): continuo con la versione ${VERSION}, riprovo tra qualche ora.`);
+      fs.rmSync(next, { force: true });
+      this.updateRetryAt = Date.now() + UPDATE_RETRY_MS;
       this.updating = false;
     }
   }
@@ -1453,6 +1463,8 @@ async function runService() {
   }
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
   logFile = path.join(dir, "logs", "dimsum-stampa.log");
+  // Left behind by the failed self-updates of versions up to 1.2.0.
+  fs.rmSync(`${SCRIPT}.new`, { force: true });
   const service = new Service(config, dir);
   const stop = async () => {
     log("INFO", "Arresto…");

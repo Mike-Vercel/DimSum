@@ -63,6 +63,10 @@ altre stampanti termiche ESC/POS si possono aggiungere.
 - **Altro collegamento.** Aggiungi un trasporto in `printBytes` del servizio locale e alzane la
   `VERSION`. I computer installati si aggiornano da soli: DIMSUM annuncia
   `PRINT_AGENT_VERSION` in `agent.ts`, e il test verifica che le due versioni coincidano.
+  Le versioni fino alla 1.2.0 non riuscivano ad aggiornarsi (il controllo della copia scaricata
+  falliva): DIMSUM non propone loro l'aggiornamento e il gestionale chiede di reinstallarle una
+  volta («Rinnova chiave» e di nuovo l'installazione; le stampanti restano collegate). Dalla
+  1.3.0 l'aggiornamento è automatico, e se non riesce viene ritentato dopo qualche ora.
 
 ## Configurazione nel ristorante: prima Epson TM-T20III
 
@@ -140,6 +144,9 @@ stampata e segnala carta finita o coperchio aperto.
 Aggiungi altre stampanti allo stesso computer. Per ognuna scegli:
 
 - la **postazione**. «Cassa» stampa anche prezzi e totale, come documento non fiscale.
+  I piatti escono come sullo scontrino di CWA: quantità, prezzo, codice e nome, totale della
+  riga («1x 8,90 N29 - Noodles freschi con manzo in brodo 8,90»). Il codice è il campo
+  «Codice» del piatto nel menu; senza prezzi restano quantità, codice e nome.
 - le **categorie**. Per esempio il bar riceve solo le bevande; la comanda indica quanti altri
   prodotti ci sono nelle altre postazioni.
 - i **tipi di ordine**: solo consegne o solo ritiri.

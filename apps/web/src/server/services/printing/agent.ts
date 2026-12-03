@@ -26,7 +26,28 @@ import { renderJob } from "./render";
 
 export const AGENT_TOKEN_PREFIX = "dps_";
 /** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
-export const PRINT_AGENT_VERSION = "1.2.0";
+export const PRINT_AGENT_VERSION = "1.3.0";
+/**
+ * First version whose self-update works: older copies failed the syntax check of the download
+ * and fetched it again at every contact. They are not offered updates (they must be reinstalled).
+ */
+export const SELF_UPDATE_SINCE = "1.3.0";
+
+/** "1.10.0" > "1.9.2": numeric comparison of dotted versions. */
+export function compareVersions(a: string, b: string): number {
+  const x = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const y = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return Math.sign(d);
+  }
+  return 0;
+}
+
+/** The installed print service can update itself (otherwise it must be installed again). */
+export function canSelfUpdate(version: string | null | undefined): boolean {
+  return !!version && compareVersions(version, SELF_UPDATE_SINCE) >= 0;
+}
 /** A claimed ticket is handed out again after this long without a result. */
 const LEASE_MS = 90_000;
 /** Longest wait for new tickets in one request (well under the function time limit). */
@@ -477,7 +498,7 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
 
   return {
     agent: { id: agent.id, name: agent.name },
-    latestVersion: PRINT_AGENT_VERSION,
+    ...(canSelfUpdate(input.agent.version) ? { latestVersion: PRINT_AGENT_VERSION } : {}),
     scan: scanNow,
     /** The request waited for tickets (a quick answer after waiting is a wake-up, not a loop). */
     waited,
