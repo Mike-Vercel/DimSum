@@ -28,7 +28,8 @@ export type TicketAction =
   | { type: "assign" }
   | { type: "command"; command: "START_PREPARING" | "MARK_READY" | "UNASSIGN_RIDER" | "PICK_UP" | "DELIVER" }
   | { type: "delay"; minutes: number }
-  | { type: "retime" };
+  | { type: "retime" }
+  | { type: "reprint" };
 
 const DELIVERY_STATUS: Record<string, string> = {
   ASSIGNED: "assegnato",
@@ -277,6 +278,9 @@ export function OrderTicket({
                       +5 minuti di preparazione
                     </MenuItem>
                   </>
+                ) : null}
+                {order.confirmedAt ? (
+                  <MenuItem onSelect={() => onAction({ type: "reprint" })}>Ristampa comanda</MenuItem>
                 ) : null}
                 {isDelivery && has("ASSIGN_RIDER") && order.rider ? (
                   <MenuItem onSelect={() => onAction({ type: "assign" })}>Cambia rider</MenuItem>

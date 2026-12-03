@@ -14,6 +14,7 @@ import {
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toaster";
+import { ApiError, api } from "@/lib/api";
 import { unlockAudio, playAlert, type AlertSound } from "@/lib/admin/alert-sound";
 import { isActionable, useKitchenBoard, useNewOrderAlerts, useOrderCommand } from "@/lib/admin/orders";
 import { useWakeLock } from "@/lib/admin/wake-lock";
@@ -222,6 +223,19 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
         break;
       case "command":
         command.mutate({ orderId: order.id, input: { command: a.command } });
+        break;
+      case "reprint":
+        // A copy marked "RISTAMPA" on the printers that printed the order.
+        void api.admin.orders
+          .print(order.id)
+          .then((r) =>
+            toast.success(
+              r.printers === 1
+                ? `Ristampa di #${order.number} inviata`
+                : `Ristampa di #${order.number} inviata a ${r.printers} stampanti`,
+            ),
+          )
+          .catch((e: unknown) => toast.error(e instanceof ApiError ? e.message : "Ristampa non riuscita."));
         break;
     }
   };
