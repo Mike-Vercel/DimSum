@@ -30,7 +30,7 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { Logo, Seal } from "@/components/brand/logo";
+import { Logo, Mascot } from "@/components/brand/logo";
 import { Avatar } from "@/components/ui/misc";
 import { GlobalOrderAlert } from "./order-alert";
 import { api } from "@/lib/api";
@@ -300,9 +300,9 @@ export function AdminShell({ viewer, children }: { viewer: AdminViewer; children
               Gestionale
             </span>
           </span>
-          <Seal
+          <Mascot
             className={cn(
-              "absolute top-1 left-2 h-8 text-red-500 transition-opacity duration-300 motion-reduce:transition-none",
+              "absolute top-0 left-1.5 h-10 transition-opacity duration-300 motion-reduce:transition-none",
               rail ? "opacity-100" : "opacity-0",
             )}
           />

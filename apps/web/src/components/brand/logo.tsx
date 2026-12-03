@@ -43,6 +43,21 @@ export function Logo({
   );
 }
 
+/** The DIMSUM mascot alone (compact sidebar, loading screens). */
+export function Mascot({ className, priority = false }: { className?: string; priority?: boolean }) {
+  return (
+    <Image
+      src="/brand/mascot.webp"
+      alt=""
+      width={459}
+      height={512}
+      priority={priority}
+      sizes="96px"
+      className={cn("block h-10 w-auto object-contain", className)}
+    />
+  );
+}
+
 /** The red 点心 seal alone (app icon, compact headers, map markers). */
 export function Seal({ className }: { className?: string }) {
   return (

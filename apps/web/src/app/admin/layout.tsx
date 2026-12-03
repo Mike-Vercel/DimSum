@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { AdminShell } from "@/components/admin/shell";
-import { Seal } from "@/components/brand/logo";
+import { Mascot } from "@/components/brand/logo";
 import { requireStaffPage } from "@/server/auth/session";
 
 export const metadata: Metadata = {
@@ -32,7 +32,7 @@ export default function AdminLayout({ children }: LayoutProps<"/admin">) {
           aria-busy="true"
           aria-label="Caricamento del gestionale"
         >
-          <Seal className="h-12 animate-pulse text-red-500" />
+          <Mascot priority className="h-20 animate-pulse" />
         </div>
       }
     >
