@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { CartSummary } from "@/components/cart/cart-summary";
 import { useRestaurant } from "@/components/shop/restaurant-context";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Chip } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, RadioCard, RadioCardGroup } from "@/components/ui/choice";
@@ -108,7 +109,8 @@ export function StepPayment({
     if (contact.email && !emailSchema.safeParse(contact.email).success)
       missing.email = "Inserisci un indirizzo e-mail valido.";
     else if (!contact.email && couponCode) missing.email = "Per usare il codice sconto serve l'e-mail.";
-    else if (!contact.email && !contact.phone) missing.phone = "Lasciaci almeno un recapito: telefono o e-mail.";
+    else if (!contact.email && !contact.phone)
+      missing.phone = "Lasciaci almeno un recapito: telefono o e-mail.";
     if (contact.phone) {
       const phoneCheck = phoneSchema.safeParse(contact.phone);
       if (!phoneCheck.success) missing.phone = phoneCheck.error.issues[0]?.message ?? "Numero non valido.";
@@ -218,22 +220,18 @@ export function StepPayment({
               hint={fulfillment === "DELIVERY" ? "Per il rider, se serve." : "Se dobbiamo avvisarti."}
             >
               {(p) => (
-                <Input
-                  {...p}
-                  type="tel"
-                  inputMode="tel"
-                  value={contact.phone}
-                  onChange={(e) => draft.setCustomer({ phone: e.target.value })}
-                  autoComplete="tel"
-                  placeholder="+39 333 123 4567"
-                />
+                <PhoneInput {...p} value={contact.phone} onChange={(v) => draft.setCustomer({ phone: v })} />
               )}
             </Field>
             <Field
               label="E-mail"
               optional={!account}
               error={contactErrors.email}
-              hint={account ? "Ti inviamo conferma e aggiornamenti." : "Facoltativa: per conferma e aggiornamenti."}
+              hint={
+                account
+                  ? "Ti inviamo conferma e aggiornamenti."
+                  : "Facoltativa: per conferma e aggiornamenti."
+              }
             >
               {(p) => (
                 <Input
@@ -252,7 +250,9 @@ export function StepPayment({
 
         <div className="divide-y divide-line overflow-hidden rounded-2xl bg-surface ring-1 ring-line">
           <ReviewRow
-            icon={fulfillment === "DELIVERY" ? <MapPin className="size-4.5" /> : <Store className="size-4.5" />}
+            icon={
+              fulfillment === "DELIVERY" ? <MapPin className="size-4.5" /> : <Store className="size-4.5" />
+            }
             label={fulfillment === "DELIVERY" ? "Consegna a" : "Ritiro al locale"}
             onEdit={() => editStep("fulfillment")}
           >
@@ -293,7 +293,9 @@ export function StepPayment({
             label="Quando"
             onEdit={() => editStep("fulfillment")}
           >
-            <span className="block font-semibold">{needsSlot ? "Scegli giorno e orario qui sotto" : whenLabel}</span>
+            <span className="block font-semibold">
+              {needsSlot ? "Scegli giorno e orario qui sotto" : whenLabel}
+            </span>
           </ReviewRow>
         </div>
       </section>
@@ -358,7 +360,10 @@ export function StepPayment({
               Facoltativa: va interamente al rider che ti consegna l&apos;ordine.
             </p>
           </div>
-          <TipMascot mood={tipMood(draft.tipCents, tipOptions)} className="rounded-2xl bg-surface-2 px-3 py-2.5" />
+          <TipMascot
+            mood={tipMood(draft.tipCents, tipOptions)}
+            className="rounded-2xl bg-surface-2 px-3 py-2.5"
+          />
           <div className="flex flex-wrap gap-2">
             {tipOptions.map((cents) => (
               <Chip
@@ -496,7 +501,9 @@ function ReviewRow({
 }) {
   return (
     <div className="flex items-start gap-3 px-4 py-3.5">
-      <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-fg">{icon}</span>
+      <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-fg">
+        {icon}
+      </span>
       <div className="min-w-0 flex-1 text-body-sm">
         <span className="block text-caption font-semibold text-fg-subtle">{label}</span>
         {children}

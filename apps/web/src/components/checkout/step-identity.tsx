@@ -7,6 +7,7 @@ import { useState } from "react";
 import { explainGoogleSetup } from "@/components/auth/social-buttons";
 import { GoogleIcon } from "@/components/brand/provider-icons";
 import { useRestaurant } from "@/components/shop/restaurant-context";
+import { PhoneInput } from "@/components/ui/phone-input";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/choice";
 import { Field, Input } from "@/components/ui/input";
@@ -87,17 +88,7 @@ export function StepIdentity({ google, onContinue }: { google: ProviderButton; o
           error={errors.phone}
           hint="Lo usiamo solo per comunicazioni sull'ordine."
         >
-          {(p) => (
-            <Input
-              {...p}
-              type="tel"
-              inputMode="tel"
-              value={phone}
-              onChange={(e) => setCustomer({ phone: e.target.value })}
-              autoComplete="tel"
-              placeholder="+39 333 123 4567"
-            />
-          )}
+          {(p) => <PhoneInput {...p} value={phone} onChange={(v) => setCustomer({ phone: v })} />}
         </Field>
         <Button
           size="xl"
@@ -225,17 +216,7 @@ export function StepIdentity({ google, onContinue }: { google: ProviderButton; o
             : "Solo per avvisarti in caso di problemi."
         }
       >
-        {(p) => (
-          <Input
-            {...p}
-            type="tel"
-            inputMode="tel"
-            value={customer.phone}
-            onChange={(e) => setCustomer({ phone: e.target.value })}
-            autoComplete="tel"
-            placeholder="+39 333 123 4567"
-          />
-        )}
+        {(p) => <PhoneInput {...p} value={customer.phone} onChange={(v) => setCustomer({ phone: v })} />}
       </Field>
       <label className="flex items-start gap-3 text-body-sm text-fg-muted">
         <Checkbox
