@@ -48,7 +48,9 @@ function toAgentDTO(
   now: Date,
   printers: Pick<Printer, "name" | "host" | "port">[] = [],
 ): PrintAgentDTO {
-  const found = Array.isArray(a.discovered) ? (a.discovered as { host: string; port: number }[]) : [];
+  const found = Array.isArray(a.discovered)
+    ? (a.discovered as { host: string; port: number; kind?: "escpos" | "fpmate" }[])
+    : [];
   return {
     id: a.id,
     name: a.name,
@@ -63,7 +65,8 @@ function toAgentDTO(
     discovered: found.map((d) => ({
       host: d.host,
       port: d.port,
-      printerName: printers.find((p) => p.host === d.host && p.port === d.port)?.name ?? null,
+      kind: d.kind ?? "escpos",
+      printerName: printers.find((p) => p.host === d.host)?.name ?? null,
     })),
     discoveredAt: a.discoveredAt?.toISOString() ?? null,
     scanning: !!a.scanRequestedAt && (!a.discoveredAt || a.scanRequestedAt > a.discoveredAt),
@@ -263,9 +266,9 @@ export async function savePrinter(input: PrinterInput, actor: Viewer, id?: strin
     model: input.model,
     agentId: input.agentId,
     transport: input.transport,
-    host: input.transport === "tcp" ? input.host : null,
+    host: input.transport === "tcp" || input.transport === "fpmate" ? input.host : null,
     port: input.port,
-    target: input.transport === "tcp" ? null : input.target,
+    target: input.transport === "tcp" || input.transport === "fpmate" ? null : input.target,
     paperWidthMm: input.paperWidthMm,
     columns: input.columns,
     codePage: input.codePage,

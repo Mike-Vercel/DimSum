@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakePrinter, type FakePrinter } from "../../../../test/fake-printer";
 // The local print service shipped to restaurants: plain JavaScript, no dependencies, no types.
@@ -10,6 +11,10 @@ const script = pathToFileURL(path.join(__dirname, "../../../../public/stampa/dim
 const agent: Record<string, any> = await import(/* @vite-ignore */ script);
 const {
   VERSION,
+  classifyAsb,
+  networkBlocks,
+  parseFpMateResponse,
+  printFpMate,
   classifyStatus,
   isNewer,
   localTestPage,
@@ -150,5 +155,113 @@ describe("print service: network printer", () => {
     expect([...page.subarray(0, 5)]).toEqual([0x1b, 0x40, 0x1b, 0x74, 19]);
     expect(page.includes(Buffer.from([0x85, 0x20, 0x8a]))).toBe(true);
     expect([...page.subarray(-4)]).toEqual([0x1d, 0x56, 0x42, 0x00]);
+  });
+});
+
+describe("print service: whole restaurant network", () => {
+  it("covers every block of the network mask", () => {
+    expect(networkBlocks("192.168.104.9", "255.255.248.0")).toEqual(
+      Array.from({ length: 8 }, (_, i) => `192.168.${104 + i}`),
+    );
+    expect(networkBlocks("192.168.1.20", "255.255.255.0")).toEqual(["192.168.1"]);
+    expect(networkBlocks("10.0.0.5", "255.0.0.0")).toHaveLength(8);
+    expect(networkBlocks("100.70.182.123", "255.192.0.0")).toEqual([]);
+  });
+
+  it("stops sending status requests to a printer that never answers them", async () => {
+    fake = await startFakePrinter({ answersStatus: false, answersProcessId: false });
+    const p = printer(fake.port, { id: "a4-office" });
+    await probePrinter(p);
+    const sentAfterFirst = fake.printed().length;
+    await probePrinter(p);
+    await probePrinter(p);
+    // The fake keeps status requests out of "printed": nothing at all reached it after the first try.
+    expect(sentAfterFirst).toBe(0);
+    expect(fake.connections()).toBe(3);
+  }, 20_000);
+});
+
+describe("print service: Epson fiscal printer (fpmate)", () => {
+  async function fakeFiscal(reply: (body: string) => string) {
+    const bodies: string[] = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        bodies.push(body);
+        res.writeHead(200, { "Content-Type": "text/xml" });
+        res.end(
+          `<?xml version="1.0"?><soapenv:Envelope><soapenv:Body>${reply(body)}</soapenv:Body></soapenv:Envelope>`,
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as net.AddressInfo).port;
+    return { port, bodies, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+  const fiscal = (port: number) => ({
+    id: "rt",
+    name: "Bancone",
+    host: "127.0.0.1",
+    port,
+    transport: "fpmate",
+    statusProtocol: "fpmate",
+    confirm: "fpmate",
+  });
+  const docs = Buffer.from(
+    JSON.stringify({
+      documents: ["<printerNonFiscal>A</printerNonFiscal>", "<printerNonFiscal>B</printerNonFiscal>"],
+    }),
+  );
+
+  it("posts each copy and reads the printer's answer", async () => {
+    const rt = await fakeFiscal(() => '<response success="true" code="" status="2">');
+    try {
+      const out = await printFpMate(fiscal(rt.port), docs, () => {});
+      expect(out.confirmed).toBe(true);
+      expect(rt.bodies).toEqual([
+        "<printerNonFiscal>A</printerNonFiscal>",
+        "<printerNonFiscal>B</printerNonFiscal>",
+      ]);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("keeps the ticket when the paper is out (printed later)", async () => {
+    const rt = await fakeFiscal(() => '<response success="false" code="EPTR_REC_EMPTY" status="524296">');
+    try {
+      await expect(printFpMate(fiscal(rt.port), docs, () => {})).rejects.toMatchObject({
+        retryable: true,
+        status: { status: "PAPER_OUT" },
+      });
+      expect(rt.bodies).toHaveLength(1);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("reads status bits and answers", () => {
+    expect(parseFpMateResponse('<response success="true" code="" status="2">')).toEqual({
+      found: true,
+      success: true,
+      code: "",
+      status: "2",
+    });
+    expect(classifyAsb(2).status).toBe("ONLINE");
+    expect(classifyAsb(0x20).status).toBe("COVER_OPEN");
+    expect(classifyAsb(0x80000 | 0x8).status).toBe("PAPER_OUT");
+    expect(classifyAsb(0x20000).status).toBe("PAPER_LOW");
+  });
+
+  it("probes the state without printing", async () => {
+    const rt = await fakeFiscal(() => '<response success="true" code="" status="2">');
+    try {
+      expect(await probePrinter(fiscal(rt.port))).toMatchObject({ status: "ONLINE" });
+      expect(rt.bodies[0]).toContain("queryPrinterStatus");
+      expect(rt.bodies[0]).not.toContain("printNormal");
+    } finally {
+      await rt.close();
+    }
   });
 });

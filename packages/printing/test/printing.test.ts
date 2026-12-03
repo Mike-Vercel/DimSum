@@ -7,6 +7,7 @@ import {
   orderTicket,
   printerModel,
   renderEscPos,
+  renderFpMate,
   renderText,
   testTicket,
   toPrintable,
@@ -266,5 +267,39 @@ describe("ESC/POS", () => {
       ),
     ).toString("hex");
     expect(hex).not.toContain("1d2111");
+  });
+});
+
+describe("Epson fiscal printers (fpmate)", () => {
+  const fp = { columns: 42, codePage: "wpc1252" as const };
+
+  it("prints the ticket as one non-fiscal document per copy", () => {
+    const json = JSON.parse(renderFpMate(orderTicket(order, ctx)!, fp, 2)) as { documents: string[] };
+    expect(json.documents).toHaveLength(2);
+    const xml = json.documents[0]!;
+    expect(xml).toContain("<printerNonFiscal>");
+    expect(xml).toContain('<beginNonFiscal operator="1" />');
+    expect(xml).toContain('<endNonFiscal operator="1" />');
+    expect(xml).not.toMatch(/printerFiscalReceipt|beginFiscalReceipt/);
+    // Order number: big → double height (bold) at full width, centred.
+    expect(xml).toMatch(/font="4" data=" +#A-1042"/);
+    expect(xml).toContain('data="Mario Rossi"');
+    expect(xml).toContain("Allergia alle arachidi!");
+  });
+
+  it("keeps lines within the paper width and escapes XML", () => {
+    const doc = { blocks: [{ kind: "text" as const, text: 'Note: "piccante" & <senza> aglio' }] };
+    const xml = (JSON.parse(renderFpMate(doc, fp)) as { documents: string[] }).documents[0]!;
+    expect(xml).toContain("&quot;piccante&quot; &amp; &lt;senza&gt;");
+    for (const m of xml.matchAll(/data="([^"]*)"/g)) {
+      const text = m[1]!.replace(/&(quot|amp|lt|gt|apos);/g, "_");
+      expect(text.length).toBeLessThanOrEqual(42);
+    }
+  });
+
+  it("is offered as a model with its own connection", () => {
+    const m = printerModel("epson-fp-rt");
+    expect(m.format).toBe("fpmate");
+    expect(m.transports).toEqual(["fpmate"]);
   });
 });

@@ -206,7 +206,7 @@ function InstallDialog({
   agent: PrintAgentDTO | null;
   scriptPath: string;
   onClose: () => void;
-  onAddPrinter: (agentId: string, host: string, port: number) => void;
+  onAddPrinter: (agentId: string, host: string, port: number, kind: "escpos" | "fpmate") => void;
 }) {
   const qc = useQueryClient();
   const [manual, setManual] = useState(false);
@@ -296,11 +296,13 @@ function InstallDialog({
                       <p className="text-caption text-fg-muted">
                         {d.printerName
                           ? `Già aggiunta come «${d.printerName}»`
-                          : `Stampante di rete · porta ${d.port}`}
+                          : d.kind === "fpmate"
+                            ? "Stampante fiscale Epson (RT): riceve le comande come documento non fiscale"
+                            : `Stampante di rete · porta ${d.port}`}
                       </p>
                     </div>
                     {d.printerName ? null : (
-                      <Button size="sm" onClick={() => onAddPrinter(agent.id, d.host, d.port)}>
+                      <Button size="sm" onClick={() => onAddPrinter(agent.id, d.host, d.port, d.kind)}>
                         <Plus className="size-4" /> Aggiungi
                       </Button>
                     )}
@@ -476,7 +478,7 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
 
   const [printerDialog, setPrinterDialog] = useState<{
     printer: PrinterDTO | null;
-    prefill?: { agentId: string; host: string; port: number };
+    prefill?: { agentId: string; host: string; port: number; kind?: "escpos" | "fpmate" };
   } | null>(null);
   const [newAgent, setNewAgent] = useState(false);
   const [installing, setInstalling] = useState<PrintAgentKeyDTO | null>(null);
@@ -680,9 +682,11 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
                 const connection =
                   p.transport === "tcp"
                     ? `${p.host}:${p.port}`
-                    : p.transport === "windows-share"
-                      ? `Windows: ${p.target}`
-                      : p.target;
+                    : p.transport === "fpmate"
+                      ? `${p.host} · fiscale`
+                      : p.transport === "windows-share"
+                        ? `Windows: ${p.target}`
+                        : p.target;
                 return (
                   <li
                     key={p.id}
@@ -831,7 +835,7 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
                             onClick={() =>
                               setPrinterDialog({
                                 printer: null,
-                                prefill: { agentId: a.id, host: d.host, port: d.port },
+                                prefill: { agentId: a.id, host: d.host, port: d.port, kind: d.kind },
                               })
                             }
                           >
@@ -972,9 +976,9 @@ export function PrintingManager({ initial, timeZone }: { initial: PrintingOvervi
         agent={data.agents.find((a) => a.id === installing?.agent.id) ?? null}
         scriptPath={data.agentScriptPath}
         onClose={() => setInstalling(null)}
-        onAddPrinter={(agentId, host, port) => {
+        onAddPrinter={(agentId, host, port, kind) => {
           setInstalling(null);
-          setPrinterDialog({ printer: null, prefill: { agentId, host, port } });
+          setPrinterDialog({ printer: null, prefill: { agentId, host, port, kind } });
         }}
       />
       <PreviewDialog printer={preview} onClose={() => setPreview(null)} />

@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = "dimsum-stampa.mjs";
 const TASK_NAME = "DIMSUM Stampa";
@@ -290,14 +290,20 @@ async function queryStatus(socket, incoming) {
 
 /** Printers that never confirmed a print (model without the function): not asked again. */
 const noConfirm = new Set();
+/**
+ * Printers that never answered a status request: they get no more requests. A printer that does
+ * not speak ESC/POS (an office A4 printer by mistake) would print every request as a page.
+ */
+const noStatus = new Set();
 
 export async function printTcp(printer, bytes, onStatus) {
   const socket = await connectPrinter(printer.host, printer.port);
   const incoming = new Incoming(socket);
   try {
     let before = null;
-    if (printer.statusProtocol === "escpos-dle-eot") {
+    if (printer.statusProtocol === "escpos-dle-eot" && !noStatus.has(printer.id)) {
       before = await queryStatus(socket, incoming);
+      if (!before) noStatus.add(printer.id);
       if (before) onStatus(before);
       if (before?.blocking) throw new PrintError(before.detail, { status: before });
     }
@@ -372,8 +378,102 @@ async function printDevice(printer, bytes) {
   }
 }
 
+/* ------------------------------------------------------------------ Epson fiscal printers (RT) */
+
+/** ePOS-Print status bits (the "status" attribute of an fpmate response). */
+export function classifyAsb(status) {
+  const s = Number(status) || 0;
+  if (s & 0x20) return { status: "COVER_OPEN", detail: "Coperchio aperto: chiudilo bene.", blocking: true };
+  if (s & 0x80000) return { status: "PAPER_OUT", detail: "Carta finita: metti un rotolo nuovo.", blocking: true };
+  if (s & (0x400 | 0x800 | 0x2000 | 0x4000))
+    return { status: "ERROR", detail: "Errore della stampante: spegnila e riaccendila.", blocking: true };
+  if (s & 0x8) return { status: "OFFLINE", detail: "Stampante non pronta (offline).", blocking: true };
+  if (s & 0x1) return { status: "OFFLINE", detail: "La stampante non risponde.", blocking: true };
+  if (s & 0x20000)
+    return { status: "PAPER_LOW", detail: "Carta quasi finita: prepara un rotolo nuovo.", blocking: false };
+  return { status: "ONLINE", detail: null, blocking: false };
+}
+
+/** Parses `<response success="…" code="…" status="…">`. */
+export function parseFpMateResponse(xml) {
+  const tag = /<response\b[^>]*>/i.exec(String(xml))?.[0] ?? "";
+  const read = (name) => new RegExp(`${name}="([^"]*)"`, "i").exec(tag)?.[1] ?? "";
+  return { found: !!tag, success: read("success") === "true", code: read("code"), status: read("status") };
+}
+
+function fpMateError(code, status) {
+  const c = String(code || "");
+  const state = classifyAsb(status);
+  if (/COVER/i.test(c)) return new PrintError("Coperchio aperto: chiudilo bene.", { status: classifyAsb(0x20) });
+  if (/EMPTY|PAPER|REC_END/i.test(c))
+    return new PrintError("Carta finita: metti un rotolo nuovo.", { status: classifyAsb(0x80000) });
+  if (state.blocking) return new PrintError(state.detail, { status: state });
+  // Busy with a receipt of the till, or still working: retried in a few seconds.
+  return new PrintError(`La stampante fiscale non ha stampato (${c || "occupata"}): riprovo a breve.`);
+}
+
+function fpMateUrl(printer) {
+  const port = printer.port && printer.port !== 80 ? `:${printer.port}` : "";
+  return `http://${printer.host}${port}/cgi-bin/fpmate.cgi?devid=local_printer&timeout=20000`;
+}
+
+async function fpMatePost(printer, xml) {
+  let res;
+  try {
+    res = await fetch(fpMateUrl(printer), {
+      method: "POST",
+      headers: { "Content-Type": "text/xml; charset=utf-8", SOAPAction: '""' },
+      body: xml,
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    const message = connectionMessage(error?.cause ?? error, printer.host, printer.port || 80);
+    throw new PrintError(message, { status: { status: "UNREACHABLE", detail: message } });
+  }
+  const text = await res.text();
+  const r = parseFpMateResponse(text);
+  if (!res.ok || !r.found)
+    throw new PrintError(`La stampante fiscale ha risposto in modo inatteso (HTTP ${res.status}).`);
+  return r;
+}
+
+/** Prints the non-fiscal documents prepared by DIMSUM (one per copy). Confirmed by the printer. */
+export async function printFpMate(printer, bytes, onStatus) {
+  let documents;
+  try {
+    documents = JSON.parse(Buffer.from(bytes).toString("utf8")).documents;
+  } catch {
+    throw new PrintError("Comanda non valida per la stampante fiscale.", { retryable: false });
+  }
+  for (const xml of documents) {
+    const r = await fpMatePost(printer, xml);
+    if (!r.success) {
+      const error = fpMateError(r.code, r.status);
+      if (error.status) onStatus(error.status);
+      throw error;
+    }
+    onStatus(classifyAsb(r.status));
+  }
+  const after = classifyAsb(0);
+  return { confirmed: true, warning: after.status === "PAPER_LOW" ? "Carta quasi finita." : null };
+}
+
+/** Status of an Epson fiscal printer (read only: nothing is printed). */
+async function probeFpMate(printer) {
+  try {
+    const r = await fpMatePost(
+      printer,
+      '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><printerCommand><queryPrinterStatus operator="1" statusType="1" /></printerCommand></s:Body></s:Envelope>',
+    );
+    return r.success ? classifyAsb(r.status) : fpMateError(r.code, r.status).status ?? classifyAsb(r.status);
+  } catch (error) {
+    return error.status ?? { status: "UNREACHABLE", detail: error.message };
+  }
+}
+
 function printBytes(printer, bytes, jobId, onStatus) {
   if (printer.transport === "tcp") return printTcp(printer, bytes, onStatus);
+  if (printer.transport === "fpmate") return printFpMate(printer, bytes, onStatus);
   if (printer.transport === "windows-share") {
     if (process.platform !== "win32")
       throw new PrintError("Le stampanti condivise funzionano solo su Windows.");
@@ -389,6 +489,7 @@ function printBytes(printer, bytes, jobId, onStatus) {
 }
 
 export async function probePrinter(printer) {
+  if (printer.transport === "fpmate") return printer.statusProtocol === "none" ? null : probeFpMate(printer);
   if (printer.transport !== "tcp" || printer.statusProtocol === "none") return null;
   let socket;
   try {
@@ -396,11 +497,13 @@ export async function probePrinter(printer) {
   } catch (error) {
     return error.status ?? { status: "UNREACHABLE", detail: error.message };
   }
+  const reachable = { status: "ONLINE", detail: "Raggiungibile in rete (stato della carta non disponibile)." };
   try {
+    // Only a connection for printers that never answered a status request: nothing is sent.
+    if (noStatus.has(printer.id)) return reachable;
     const status = await queryStatus(socket, new Incoming(socket));
-    return (
-      status ?? { status: "ONLINE", detail: "Raggiungibile in rete (stato della carta non disponibile)." }
-    );
+    if (!status) noStatus.add(printer.id);
+    return status ?? reachable;
   } finally {
     await closeSocket(socket);
   }
@@ -1225,6 +1328,23 @@ async function diagnosePrint(host, port) {
   );
 }
 
+/**
+ * The "a.b.c" blocks of a private network, from its address and mask: a /21 network
+ * (255.255.248.0, 192.168.104.0–192.168.111.255) is 8 blocks. At most /21 (2,032 addresses).
+ */
+export function networkBlocks(address, netmask) {
+  const [x, y] = address.split(".").map(Number);
+  const lan = x === 10 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y <= 31);
+  if (!lan) return [];
+  const prefix = String(netmask || "255.255.255.0")
+    .split(".")
+    .reduce((n, part) => n + (Number(part) >>> 0).toString(2).replace(/0/g, "").length, 0);
+  const bits = Math.max(0, Math.min(3, 24 - Math.max(21, Math.min(24, prefix))));
+  const [a, b, c] = address.split(".").map(Number);
+  const first = c - (c % 2 ** bits);
+  return Array.from({ length: 2 ** bits }, (_, i) => `${a}.${b}.${first + i}`);
+}
+
 /** Private networks of this computer (192.168.x, 10.x, 172.16–31.x), as "a.b.c" prefixes. */
 export function localSubnets() {
   const subnets = new Set();
@@ -1232,18 +1352,16 @@ export function localSubnets() {
     for (const a of list ?? []) {
       if (a.family !== "IPv4" && a.family !== 4) continue;
       if (a.internal) continue;
-      const [x, y] = a.address.split(".").map(Number);
-      const lan = x === 10 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y <= 31);
-      if (lan) subnets.add(a.address.split(".").slice(0, 3).join("."));
+      for (const block of networkBlocks(a.address, a.netmask)) subnets.add(block);
     }
-  return [...subnets].slice(0, 4);
+  return [...subnets].slice(0, 16);
 }
 
 /**
  * Hosts with the printer port open. Only a connection is opened and closed: nothing is sent, so
  * other devices (office printers too) are never disturbed.
  */
-export async function scanHosts(hosts, ports = [9100], timeoutMs = 400) {
+export async function scanHosts(hosts, ports = [9100], timeoutMs = 900) {
   const targets = hosts.flatMap((host) => ports.map((port) => ({ host, port })));
   const found = [];
   let next = 0;
@@ -1271,9 +1389,26 @@ function scanTargets(config = {}) {
   return items.flatMap((t) => (/^\d+\.\d+\.\d+$/.test(t) ? Array.from({ length: 254 }, (_, i) => `${t}.${i + 1}`) : [t]));
 }
 
+/** Epson fiscal printer (RT)? It answers on fpmate.cgi (a read-only check: nothing is printed). */
+async function isFpMate(host) {
+  try {
+    const res = await fetch(`http://${host}/cgi-bin/fpmate.cgi`, { signal: AbortSignal.timeout(3_000) });
+    await res.body?.cancel();
+    return res.status === 200;
+  } catch {
+    return false;
+  }
+}
+
 export async function findPrinters(config = {}) {
   const ports = Array.isArray(config.scanPorts) && config.scanPorts.length ? config.scanPorts : [9100];
-  return scanHosts(scanTargets(config), ports);
+  const found = await scanHosts(scanTargets(config), ports);
+  // Fiscal printers are driven with non-fiscal documents over HTTP, never with raw data on 9100.
+  return Promise.all(
+    found.map(async (f) =>
+      (await isFpMate(f.host)) ? { host: f.host, port: 80, kind: "fpmate" } : { ...f, kind: "escpos" },
+    ),
+  );
 }
 
 /** Looks for printers on the local networks (port 9100 open). */
@@ -1283,10 +1418,13 @@ async function scan(port = 9100) {
     console.log("Nessuna rete locale trovata: il computer è collegato?");
     return;
   }
-  console.log(`Cerco stampanti in ${subnets.map((x) => `${x}.0/24`).join(", ")} (porta ${port})…`);
+  console.log(`Cerco stampanti in ${subnets[0]}.x … ${subnets[subnets.length - 1]}.x (porta ${port})…`);
   const found = await findPrinters({ scanPorts: [port] });
   if (found.length === 0) console.log("  nessuna stampante trovata.");
-  for (const f of found) console.log(`  ${f.host}:${f.port}  stampante di rete`);
+  for (const f of found)
+    console.log(
+      `  ${f.host}${f.kind === "fpmate" ? "  stampante fiscale Epson (RT)" : `:${f.port}  stampante di rete`}`,
+    );
   console.log("");
   console.log("Per sapere se è la stampante delle comande:  node dimsum-stampa.mjs stato <IP>");
   console.log("(oppure stampa il foglio di stato: pulsantino sul retro della stampante, premuto 3 secondi).");

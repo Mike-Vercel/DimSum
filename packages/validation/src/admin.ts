@@ -467,7 +467,7 @@ export const printerInput = z
     role: z.enum(["KITCHEN", "CASHIER", "BAR", "OTHER"]),
     model: z.string().trim().min(2).max(60),
     agentId: uuid.nullable(),
-    transport: z.enum(["tcp", "windows-share", "device"]),
+    transport: z.enum(["tcp", "windows-share", "device", "fpmate"]),
     host: hostname.nullable().default(null),
     port: z.coerce.number().int().min(1).max(65535).default(9100),
     /** Windows shared printer name, or Linux device path. */
@@ -490,11 +490,11 @@ export const printerInput = z
     statusCheck: z.boolean().default(true),
     isEnabled: z.boolean().default(true),
   })
-  .refine((p) => p.transport !== "tcp" || !!p.host, {
+  .refine((p) => (p.transport !== "tcp" && p.transport !== "fpmate") || !!p.host, {
     message: "Indica l'indirizzo IP della stampante.",
     path: ["host"],
   })
-  .refine((p) => p.transport === "tcp" || !!p.target, {
+  .refine((p) => p.transport === "tcp" || p.transport === "fpmate" || !!p.target, {
     message: "Indica il nome della stampante condivisa o della porta.",
     path: ["target"],
   });

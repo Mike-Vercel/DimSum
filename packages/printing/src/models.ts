@@ -13,19 +13,21 @@ export type PrintTransport =
   /** Printer installed on the Windows PC and shared: data goes through the Windows print queue. */
   | "windows-share"
   /** Device file on Linux / Raspberry Pi (e.g. /dev/usb/lp0 for a USB printer). */
-  | "device";
+  | "device"
+  /** Epson fiscal printer (RT) on the network: HTTP to fpmate.cgi, non-fiscal documents. */
+  | "fpmate";
 
 /** How the printer reports paper/cover/offline state, if it does. */
-export type StatusProtocol = "escpos-dle-eot" | "none";
+export type StatusProtocol = "escpos-dle-eot" | "fpmate" | "none";
 
 /** How the printer confirms that the data has actually been printed, if it does. */
-export type PrintConfirmation = "escpos-process-id" | "none";
+export type PrintConfirmation = "escpos-process-id" | "fpmate" | "none";
 
 /** Character table used for accented letters and the euro sign. */
 export type CodePage = "cp858" | "cp850" | "wpc1252" | "ascii";
 
 /** Data format produced by the server for the printer. */
-export type RenderFormat = "escpos";
+export type RenderFormat = "escpos" | "fpmate";
 
 export interface PrinterCapabilities {
   /** Automatic paper cutter. */
@@ -88,6 +90,24 @@ export const PRINTER_MODELS: readonly PrinterModel[] = [
     },
   },
   {
+    id: "epson-fp-rt",
+    brand: "Epson",
+    name: "Stampante fiscale RT (FP-81 II, FP-90 III)",
+    description:
+      "Registratore telematico Epson usato anche per le comande (es. con CWA). DIMSUM stampa documenti non fiscali: scontrini e memoria fiscale non vengono toccati.",
+    format: "fpmate",
+    transports: ["fpmate"],
+    defaults: { port: 80, paperWidthMm: 80, codePage: "wpc1252" },
+    columns: { 80: 42, 58: 32 },
+    capabilities: {
+      cutter: true,
+      invert: false,
+      bigText: true,
+      status: "fpmate",
+      confirm: "fpmate",
+    },
+  },
+  {
     id: "generic-escpos",
     brand: "Generica",
     name: "Stampante ESC/POS",
@@ -126,6 +146,7 @@ export const TRANSPORT_LABELS: Record<PrintTransport, string> = {
   tcp: "Rete (indirizzo IP)",
   "windows-share": "Stampante condivisa su Windows",
   device: "Porta USB su Linux / Raspberry Pi",
+  fpmate: "In rete (stampante fiscale Epson)",
 };
 
 /** Characters per line for a printer, honouring a manual override. */

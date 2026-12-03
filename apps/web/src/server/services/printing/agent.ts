@@ -26,7 +26,7 @@ import { renderJob } from "./render";
 
 export const AGENT_TOKEN_PREFIX = "dps_";
 /** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
-export const PRINT_AGENT_VERSION = "1.1.0";
+export const PRINT_AGENT_VERSION = "1.2.0";
 /** A claimed ticket is handed out again after this long without a result. */
 const LEASE_MS = 90_000;
 /** Longest wait for new tickets in one request (well under the function time limit). */
@@ -121,7 +121,14 @@ export const syncInput = z.object({
   discovered: z
     .object({
       printers: z
-        .array(z.object({ host: z.string().max(255), port: z.number().int().min(1).max(65535) }))
+        .array(
+          z.object({
+            host: z.string().max(255),
+            port: z.number().int().min(1).max(65535),
+            /** fpmate: Epson fiscal printer (RT), never driven with raw ESC/POS. */
+            kind: z.enum(["escpos", "fpmate"]).optional(),
+          }),
+        )
         .max(64),
     })
     .optional(),

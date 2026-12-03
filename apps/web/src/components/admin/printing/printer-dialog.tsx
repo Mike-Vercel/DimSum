@@ -31,12 +31,15 @@ const TRANSPORT_LABEL: Record<Transport, string> = {
   tcp: "In rete (indirizzo IP)",
   "windows-share": "Condivisa su Windows (USB)",
   device: "USB su Linux / Raspberry Pi",
+  fpmate: "In rete (stampante fiscale Epson)",
 };
+
+const FISCAL_MODEL = "epson-fp-rt";
 
 const selectClass =
   "h-12 w-full rounded-md bg-surface px-3.5 text-body text-fg ring-1 ring-line ring-inset focus:outline-none focus:ring-2 focus:ring-ink-900 dark:focus:ring-white";
 
-type Prefill = { agentId: string; host: string; port: number };
+type Prefill = { agentId: string; host: string; port: number; kind?: "escpos" | "fpmate" };
 
 function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO, prefill?: Prefill): Input {
   if (printer)
@@ -62,15 +65,16 @@ function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO, 
       isEnabled: printer.isEnabled,
     };
   const first = overview.printers.length === 0;
+  const fiscal = prefill?.kind === "fpmate";
   return {
     // The first printer usually does everything: kitchen ticket with the order total.
     name: first ? "Cucina" : "",
     role: "KITCHEN",
-    model: overview.models[0]?.id ?? "epson-tm-t20iii",
+    model: fiscal ? FISCAL_MODEL : (overview.models[0]?.id ?? "epson-tm-t20iii"),
     agentId: prefill?.agentId ?? overview.agents[0]?.id ?? null,
-    transport: "tcp",
+    transport: fiscal ? "fpmate" : "tcp",
     host: prefill?.host ?? "",
-    port: prefill?.port ?? 9100,
+    port: prefill?.port ?? (fiscal ? 80 : 9100),
     target: null,
     paperWidthMm: 80,
     columns: null,
@@ -289,7 +293,7 @@ export function PrinterDialog({
               )}
             </Field>
           </div>
-          {transport === "tcp" ? (
+          {transport === "tcp" || transport === "fpmate" ? (
             <div className="grid gap-4 sm:grid-cols-[1fr_140px]">
               <Field
                 label="Indirizzo IP della stampante"
@@ -306,13 +310,22 @@ export function PrinterDialog({
                   />
                 )}
               </Field>
-              <Field label="Porta" error={errors.port} hint="Quasi sempre 9100.">
+              <Field
+                label="Porta"
+                error={errors.port}
+                hint={transport === "fpmate" ? "80 per le stampanti fiscali." : "Quasi sempre 9100."}
+              >
                 {(p) => (
                   <Input
                     {...p}
                     inputMode="numeric"
-                    value={String(form.port ?? 9100)}
-                    onChange={(e) => set("port", Number(e.target.value.replace(/\D/g, "")) || 9100)}
+                    value={String(form.port ?? (transport === "fpmate" ? 80 : 9100))}
+                    onChange={(e) =>
+                      set(
+                        "port",
+                        Number(e.target.value.replace(/\D/g, "")) || (transport === "fpmate" ? 80 : 9100),
+                      )
+                    }
                   />
                 )}
               </Field>
@@ -323,10 +336,20 @@ export function PrinterDialog({
                     <Chip
                       key={`${d.host}:${d.port}`}
                       selected={form.host === d.host && form.port === d.port}
-                      onClick={() => setForm((f) => ({ ...f, host: d.host, port: d.port }))}
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          host: d.host,
+                          port: d.port,
+                          // A fiscal printer (RT) is always driven with non-fiscal documents.
+                          ...(d.kind === "fpmate"
+                            ? { model: FISCAL_MODEL, transport: "fpmate" as const }
+                            : {}),
+                        }))
+                      }
                     >
                       {d.host}
-                      {d.port !== 9100 ? `:${d.port}` : ""}
+                      {d.kind === "fpmate" ? " · fiscale" : d.port !== 9100 ? `:${d.port}` : ""}
                     </Chip>
                   ))}
                 </div>

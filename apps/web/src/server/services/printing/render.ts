@@ -6,6 +6,7 @@ import {
   orderTicket,
   printerModel,
   renderEscPos,
+  renderFpMate,
   renderText,
   testTicket,
   type CodePage,
@@ -31,6 +32,7 @@ export function printerProfile(p: Pick<Printer, "model" | "paperWidthMm" | "colu
 export function connectionLabel(p: Pick<Printer, "transport" | "host" | "port" | "target">): string {
   if (p.transport === "tcp") return `${p.host ?? "?"}:${p.port}`;
   if (p.transport === "windows-share") return `Windows: ${p.target ?? "?"}`;
+  if (p.transport === "fpmate") return `${p.host ?? "?"} (fiscale)`;
   return p.target ?? "?";
 }
 
@@ -153,10 +155,15 @@ export async function renderJob(
   const doc = await ticketFor(job, printer);
   if (!doc) return null;
   const profile = printerProfile(printer);
+  const copies = job.kind === "ORDER_AUTO" || job.kind === "ORDER_REPRINT" ? job.copies : 1;
+  if (profile.model.format === "fpmate") {
+    const json = renderFpMate(doc, { columns: profile.columns, codePage: profile.codePage }, copies);
+    return Buffer.from(json, "utf8").toString("base64");
+  }
   const bytes = renderEscPos(
     doc,
     { columns: profile.columns, codePage: profile.codePage, ...profile.model.capabilities },
-    job.kind === "ORDER_AUTO" || job.kind === "ORDER_REPRINT" ? job.copies : 1,
+    copies,
   );
   return Buffer.from(bytes).toString("base64");
 }

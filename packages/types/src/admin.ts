@@ -558,7 +558,7 @@ export interface PrintAgentDTO {
   platform: string | null;
   createdAt: ISODateString;
   /** Network printers found by the last search (port 9100 open). */
-  discovered: { host: string; port: number; printerName: string | null }[];
+  discovered: { host: string; port: number; kind: "escpos" | "fpmate"; printerName: string | null }[];
   discoveredAt: ISODateString | null;
   /** A search was asked and its result has not arrived yet. */
   scanning: boolean;
@@ -578,7 +578,7 @@ export interface PrinterDTO {
   modelName: string;
   agentId: string | null;
   agentName: string | null;
-  transport: "tcp" | "windows-share" | "device";
+  transport: "tcp" | "windows-share" | "device" | "fpmate";
   host: string | null;
   port: number;
   target: string | null;
@@ -627,7 +627,7 @@ export interface PrinterModelDTO {
   brand: string;
   name: string;
   description: string;
-  transports: ("tcp" | "windows-share" | "device")[];
+  transports: ("tcp" | "windows-share" | "device" | "fpmate")[];
   defaults: { port: number; paperWidthMm: number; codePage: string };
   columns: { 58: number; 80: number };
   capabilities: { cutter: boolean; status: string; confirm: string };

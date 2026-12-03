@@ -125,6 +125,16 @@ i comandi in «Altri sistemi e installazione manuale». Su Linux serve Node.js 1
 La ricerca apre solo una connessione verso la porta 9100 di ogni indirizzo della rete del locale,
 senza mandare dati: le altre stampanti (anche quelle da ufficio) non stampano niente.
 
+### Stampanti fiscali Epson (RT) usate per le comande
+
+In molti locali (per esempio con CWA) le comande escono dai registratori telematici Epson
+(FP-81 II RT, FP-90 III RT) anche in cucina e al bancone. DIMSUM li riconosce nella ricerca
+(«Stampante fiscale Epson (RT)») e ci stampa le comande come **documento non fiscale** tramite il
+servizio web della stampante (`fpmate.cgi`, porta 80): scontrini e memoria fiscale non vengono
+toccati, e alla porta 9100 non viene mandato niente. Modello: «Stampante fiscale RT (FP-81 II,
+FP-90 III)», collegamento «In rete (stampante fiscale Epson)». La stampante conferma ogni comanda
+stampata e segnala carta finita o coperchio aperto.
+
 ### Più stampanti
 
 Aggiungi altre stampanti allo stesso computer. Per ognuna scegli:
