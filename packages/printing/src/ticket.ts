@@ -1,4 +1,4 @@
-import type { Block, TicketDocument } from "./document";
+import type { Block, RowCell, TicketDocument } from "./document";
 
 /**
  * Ticket contents: what the kitchen (or the till) needs to prepare and hand over an order.
@@ -20,6 +20,8 @@ export interface TicketItem {
   variant: string | null;
   modifiers: TicketModifier[];
   notes: string | null;
+  /** Price of one, extras included (lineTotalCents = unitPriceCents × quantity). */
+  unitPriceCents: number;
   lineTotalCents: number;
   categoryId: string | null;
 }
@@ -181,23 +183,61 @@ function customer(order: TicketOrder): Block[] {
   return blocks;
 }
 
+/** "9,90": prices in the item table (the header says they are in euro). */
+function amount(cents: number): string {
+  return (cents / 100).toFixed(2).replace(".", ",");
+}
+
+/** "CODE - Name", the way the restaurant's till (CWA) prints its dishes. */
+export function itemLabel(item: Pick<TicketItem, "code" | "name">): string {
+  return item.code ? `${item.code} - ${item.name}` : item.name;
+}
+
+/**
+ * Items as a till receipt: quantity, unit price, code and name, line total. Without prices only
+ * the quantity column is kept.
+ */
 function itemBlocks(items: TicketItem[], showPrices: boolean): Block[] {
-  const blocks: Block[] = [{ kind: "rule" }];
-  items.forEach((item, index) => {
-    if (index > 0) blocks.push({ kind: "feed", lines: 1 });
-    const name = `${item.quantity} x ${item.name}${item.code ? ` (${item.code})` : ""}`;
-    if (showPrices)
-      blocks.push({ kind: "pair", left: name, right: euro(item.lineTotalCents), bold: true, size: "tall" });
-    else blocks.push({ kind: "text", text: name, bold: true, size: "tall", hang: 4 });
-    if (item.variant) blocks.push({ kind: "text", text: item.variant, indent: 4 });
+  const qty = (i: TicketItem) => `${i.quantity}x`;
+  const qtyWidth = Math.max(3, ...items.map((i) => qty(i).length));
+  const priceWidth = Math.max(6, ...items.map((i) => amount(i.unitPriceCents).length));
+  const cells = (q: string, price: string): RowCell[] => [
+    { text: q, width: qtyWidth },
+    ...(showPrices ? [{ text: price, width: priceWidth, align: "right" as const }] : []),
+  ];
+  // Variants, extras and notes line up under the dish name.
+  const indent = qtyWidth + 1 + (showPrices ? priceWidth + 1 : 0);
+
+  const blocks: Block[] = [
+    { kind: "rule" },
+    {
+      kind: "row",
+      cells: cells("Qtà", "Prezzo"),
+      text: "Descrizione",
+      ...(showPrices ? { right: "Euro" } : {}),
+    },
+  ];
+  for (const item of items) {
+    blocks.push({
+      kind: "row",
+      cells: cells(qty(item), amount(item.unitPriceCents)),
+      text: itemLabel(item),
+      ...(showPrices ? { right: amount(item.lineTotalCents) } : {}),
+      bold: true,
+    });
+    if (item.variant) blocks.push({ kind: "text", text: item.variant, indent, hang: 2 });
     for (const m of item.modifiers) {
-      const label = `+ ${m.quantity > 1 ? `${m.quantity} x ` : ""}${m.name}`;
-      if (showPrices && m.unitPriceCents > 0)
-        blocks.push({ kind: "pair", left: label, right: euro(m.unitPriceCents * m.quantity), indent: 4 });
-      else blocks.push({ kind: "text", text: label, indent: 4, hang: 2 });
+      // Already in the unit price: shown for reference, not added again.
+      const extra = showPrices && m.unitPriceCents > 0 ? ` (+${amount(m.unitPriceCents * m.quantity)})` : "";
+      blocks.push({
+        kind: "text",
+        text: `+ ${m.quantity > 1 ? `${m.quantity}x ` : ""}${m.name}${extra}`,
+        indent,
+        hang: 2,
+      });
     }
-    if (item.notes) blocks.push({ kind: "text", text: `! ${item.notes}`, bold: true, indent: 4, hang: 2 });
-  });
+    if (item.notes) blocks.push({ kind: "text", text: `! ${item.notes}`, bold: true, indent, hang: 2 });
+  }
   return blocks;
 }
 

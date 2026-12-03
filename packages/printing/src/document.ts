@@ -16,6 +16,13 @@ export type TextSize =
 
 export type Align = "left" | "center" | "right";
 
+export interface RowCell {
+  text: string;
+  /** Columns the cell takes (longer text pushes the rest of the row to the right). */
+  width: number;
+  align?: "left" | "right";
+}
+
 export type Block =
   | {
       kind: "text";
@@ -32,6 +39,18 @@ export type Block =
     }
   /** Text on the left, value on the right (prices, totals). */
   | { kind: "pair"; left: string; right: string; bold?: boolean; size?: TextSize; indent?: number }
+  /**
+   * Table row, like a till receipt: fixed-width cells (quantity, price), then text that wraps
+   * within its own column, and a value on the right of the first line.
+   */
+  | {
+      kind: "row";
+      cells: RowCell[];
+      text: string;
+      right?: string;
+      bold?: boolean;
+      size?: TextSize;
+    }
   | { kind: "rule"; char?: "-" | "=" }
   | { kind: "feed"; lines?: number }
   | { kind: "cut" };
@@ -130,6 +149,41 @@ export function layout(doc: TicketDocument, options: LayoutOptions): LaidOut[] {
           const text = last ? l + " ".repeat(Math.max(1, width - l.length - right.length)) + right : l;
           out.push({ kind: "line", text, align: "left", bold: !!block.bold, size, invert: false });
         });
+        break;
+      }
+      case "row": {
+        const size = sized(block.size);
+        const width = widthFor(size, columns);
+        const prefix = block.cells
+          .map((c) => {
+            const text = toPrintable(c.text, codePage).trim();
+            return c.align === "right" ? text.padStart(c.width) : text.padEnd(c.width);
+          })
+          .map((cell) => `${cell} `)
+          .join("");
+        const right = block.right ? toPrintable(block.right, codePage).trim() : "";
+        const reserved = right ? right.length + 1 : 0;
+        const room = width - prefix.length - reserved;
+        const text = toPrintable(block.text, codePage);
+        const withRight = (l: string) =>
+          right ? l + " ".repeat(Math.max(1, width - l.length - right.length)) + right : l;
+        let lines: string[];
+        if (room >= 10) {
+          lines = wrap(text, room).map((l, i) =>
+            i === 0 ? withRight(prefix + l) : " ".repeat(prefix.length) + l,
+          );
+        } else {
+          // Narrow paper or big text: cells and value on the first line, the text below at full width.
+          const head = prefix.trimEnd();
+          lines = [
+            ...(head.length + reserved <= width
+              ? [withRight(head)]
+              : [head, ...(right ? [withRight("")] : [])]),
+            ...wrap(text, width - 2).map((l) => `  ${l}`),
+          ];
+        }
+        for (const l of lines)
+          out.push({ kind: "line", text: l, align: "left", bold: !!block.bold, size, invert: false });
         break;
       }
       case "rule":

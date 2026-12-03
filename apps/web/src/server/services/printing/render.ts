@@ -93,6 +93,7 @@ function toTicketOrder(o: LoadedOrder): TicketOrder {
         unitPriceCents: m.unitPriceCents,
       })),
       notes: i.notes,
+      unitPriceCents: i.unitPriceCents,
       lineTotalCents: i.lineTotalCents,
       categoryId: i.product?.categoryId ?? null,
     })),

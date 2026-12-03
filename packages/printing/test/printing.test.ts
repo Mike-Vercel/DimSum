@@ -37,6 +37,7 @@ const order: TicketOrder = {
       variant: "6 pezzi",
       modifiers: [{ name: "Salsa piccante", quantity: 1, unitPriceCents: 50 }],
       notes: "senza cipolla",
+      unitPriceCents: 700,
       lineTotalCents: 1400,
       categoryId: "cat-food",
     },
@@ -47,6 +48,7 @@ const order: TicketOrder = {
       variant: null,
       modifiers: [],
       notes: null,
+      unitPriceCents: 450,
       lineTotalCents: 450,
       categoryId: "cat-drinks",
     },
@@ -111,6 +113,29 @@ describe("layout", () => {
     ]);
   });
 
+  it("lays out table rows like a till receipt", () => {
+    const row = {
+      kind: "row" as const,
+      cells: [
+        { text: "2x", width: 3 },
+        { text: "8,50", width: 6, align: "right" as const },
+      ],
+      text: "NS36 - Noodles saltati con manzo",
+      right: "17,00",
+    };
+    expect(renderText({ blocks: [row] }, { ...opts, columns: 32 })).toBe(
+      ["2x    8,50 NS36 - Noodles  17,00", "           saltati con", "           manzo"].join("\n"),
+    );
+    // No room for a column (big text): quantity, price and total first, the name below.
+    const big = layout({ blocks: [{ ...row, size: "big" as const }] }, { ...opts, columns: 32 });
+    expect(big.map((l) => (l.kind === "line" ? l.text : ""))).toEqual([
+      "2x    8,50 17,00",
+      "  NS36 - Noodles",
+      "  saltati con",
+      "  manzo",
+    ]);
+  });
+
   it("never exceeds the paper width", () => {
     const doc = orderTicket(order, { ...ctx, showPrices: true })!;
     for (const cols of [32, 35, 48]) {
@@ -143,11 +168,12 @@ describe("order ticket", () => {
       "Via Roma 1, 00100 Roma RM",
       "Scala B · Piano 2 · Citofono: Rossi",
       "Note per il rider: Suonare due volte",
-      "2 x Ravioli di gamberi al vapore con erba",
+      "Qtà Descrizione",
+      "2x  D12 - Ravioli di gamberi al vapore con erba",
       "6 pezzi",
       "+ Salsa piccante",
       "! senza cipolla",
-      "1 x Birra Tsingtao",
+      "1x  Birra Tsingtao",
       "NOTE PER LA CUCINA",
       "Allergia alle arachidi!",
       "Articoli: 3",
@@ -161,7 +187,11 @@ describe("order ticket", () => {
 
   it("adds prices and totals for the till copy", () => {
     const text = renderText(orderTicket(order, { ...ctx, station: "Cassa", showPrices: true })!, opts);
-    expect(text).toMatch(/2 x Ravioli[^\n]*\n[^\n]*14,00 €/);
+    // Like the till receipt: quantity, unit price, code and name, line total.
+    expect(text).toMatch(/Qtà Prezzo Descrizione +Euro\n/);
+    expect(text).toMatch(/2x {4}7,00 D12 - Ravioli di gamberi al +14,00\n {11}vapore con erba cipollina\n/);
+    expect(text).toMatch(/1x {4}4,50 Birra Tsingtao +4,50\n/);
+    expect(text).toContain("+ Salsa piccante (+0,50)");
     expect(text).toMatch(/Consegna\s+3,00 €/);
     expect(text).toMatch(/Mancia rider\s+2,00 €/);
     expect(text).toMatch(/TOTALE\s+23,50 €/);
@@ -173,7 +203,7 @@ describe("order ticket", () => {
       orderTicket(order, { ...ctx, station: "Bar", categoryIds: ["cat-drinks"] })!,
       opts,
     );
-    expect(bar).toContain("1 x Birra Tsingtao");
+    expect(bar).toContain("1x  Birra Tsingtao");
     expect(bar).not.toContain("Ravioli");
     expect(bar).toContain("+ 1 prodotto su altre postazioni");
     expect(orderTicket(order, { ...ctx, categoryIds: ["cat-desserts"] })).toBeNull();
