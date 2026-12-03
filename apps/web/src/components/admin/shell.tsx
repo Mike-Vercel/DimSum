@@ -164,13 +164,15 @@ function NavList({
         if (!items.length) return null;
         return (
           <div key={group.title}>
-            {rail ? (
-              <hr className="mx-3 mb-3 border-white/10" />
-            ) : (
-              <p className="px-3 pb-2 text-micro font-semibold tracking-[0.14em] text-white/40 uppercase">
-                {group.title}
-              </p>
-            )}
+            <p
+              aria-hidden={rail || undefined}
+              className={cn(
+                "overflow-hidden px-3 pb-2 text-micro font-semibold tracking-[0.14em] whitespace-nowrap text-white/40 uppercase transition-opacity duration-300 motion-reduce:transition-none",
+                rail && "opacity-0",
+              )}
+            >
+              {group.title}
+            </p>
             <ul className="space-y-0.5">
               {items.map(({ href, label, icon: Icon, badge }) => {
                 const active = href === "/admin" ? pathname === href : pathname.startsWith(href);
@@ -184,13 +186,21 @@ function NavList({
                       aria-label={rail ? label : undefined}
                       title={rail ? label : undefined}
                       className={cn(
-                        "relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-body-sm font-semibold transition-colors",
-                        rail && "justify-center px-0",
+                        "relative flex items-center gap-3 overflow-hidden rounded-xl py-2.5 text-body-sm font-semibold transition-[background-color,color,padding] duration-300 motion-reduce:transition-none",
+                        // Rail: the icon centred in the 48 px wide column.
+                        rail ? "pr-0 pl-[15px]" : "px-3",
                         active ? "bg-white text-ink-950" : "text-white/70 hover:bg-white/8 hover:text-white",
                       )}
                     >
-                      <Icon className={cn("size-4.5", active && "text-red-500")} />
-                      {rail ? null : <span className="flex-1">{label}</span>}
+                      <Icon className={cn("size-4.5 shrink-0", active && "text-red-500")} />
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none",
+                          rail && "opacity-0",
+                        )}
+                      >
+                        {label}
+                      </span>
                       {count > 0 ? (
                         <span
                           className={cn(
@@ -200,7 +210,7 @@ function NavList({
                               : badge === "printing"
                                 ? "bg-amber-400 text-ink-950"
                                 : "bg-white/15 text-white",
-                            rail && "absolute -top-1 -right-1",
+                            rail && "absolute top-0.5 left-[30px]",
                           )}
                         >
                           {count}
@@ -268,33 +278,48 @@ export function AdminShell({ viewer, children }: { viewer: AdminViewer; children
   return (
     <div
       className={cn(
-        "min-h-dvh bg-canvas lg:grid",
+        "min-h-dvh bg-canvas motion-reduce:transition-none lg:grid lg:transition-[grid-template-columns] lg:duration-300 lg:ease-out",
         rail ? "lg:grid-cols-[72px_minmax(0,1fr)]" : "lg:grid-cols-[256px_minmax(0,1fr)]",
       )}
     >
       <aside
         data-theme="dark"
         className={cn(
-          "sticky top-0 hidden h-dvh flex-col gap-8 overflow-y-auto bg-ink-950 py-6 lg:flex",
-          rail ? "px-2.5" : "px-3",
+          "sticky top-0 hidden h-dvh flex-col gap-8 overflow-x-hidden overflow-y-auto bg-ink-950 px-3 py-6 lg:flex",
         )}
       >
-        <Link href="/admin" className={rail ? "mx-auto" : "px-3"} aria-label="Gestionale DIMSUM">
-          {rail ? (
-            <Seal className="h-8 text-red-500" />
-          ) : (
-            <>
-              <Logo className="h-5 text-white" />
-              <span className="mt-1.5 block text-micro font-semibold tracking-[0.2em] text-white/40 uppercase">
-                Gestionale
-              </span>
-            </>
-          )}
+        <Link href="/admin" className="relative block h-10 shrink-0" aria-label="Gestionale DIMSUM">
+          <span
+            className={cn(
+              "absolute inset-y-0 left-3 flex flex-col justify-center whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none",
+              rail && "opacity-0",
+            )}
+          >
+            <Logo className="h-5 text-white" />
+            <span className="mt-1.5 block text-micro font-semibold tracking-[0.2em] text-white/40 uppercase">
+              Gestionale
+            </span>
+          </span>
+          <Seal
+            className={cn(
+              "absolute top-1 left-2 h-8 text-red-500 transition-opacity duration-300 motion-reduce:transition-none",
+              rail ? "opacity-100" : "opacity-0",
+            )}
+          />
         </Link>
         <div className="flex-1">
           <NavList role={viewer.role} rail={rail} />
         </div>
-        {rail ? null : <AccountFooter viewer={viewer} />}
+        {/* Faded, not removed, while the sidebar narrows; unreachable in the rail. */}
+        <div
+          inert={rail}
+          className={cn(
+            "whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none",
+            rail && "opacity-0",
+          )}
+        >
+          <AccountFooter viewer={viewer} />
+        </div>
       </aside>
 
       <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line bg-canvas/90 px-4 pt-safe backdrop-blur-md lg:hidden">

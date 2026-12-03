@@ -357,6 +357,57 @@ async function afterDelivered(orderId: string) {
   if (o.userId) await refreshCustomerStats(o.userId);
 }
 
+/**
+ * An accepted order still open many hours later (served, but never marked): closed as delivered or
+ * picked up, recorded as "chiuso automaticamente". No message to the customer and no review e-mail.
+ */
+export async function closeExpiredOrder(orderId: string, now = new Date()) {
+  const order = await db.$transaction(async (tx) => {
+    const current = await lockOrder(tx, orderId);
+    if (!current.confirmedAt || current.deliveredAt || current.cancelledAt || current.refundedAt) return null;
+    const delivery = current.fulfillmentType === "DELIVERY";
+    if (current.delivery)
+      await tx.delivery.update({
+        where: { id: current.delivery.id },
+        data: { status: "DELIVERED", deliveredAt: now, onTheWayAt: current.delivery.onTheWayAt ?? now },
+      });
+    const updated = await tx.order.update({
+      where: { id: current.id },
+      data: {
+        status: "DELIVERED",
+        readyAt: current.readyAt ?? now,
+        ...(delivery ? { pickedUpAt: current.pickedUpAt ?? now, onTheWayAt: current.onTheWayAt ?? now } : {}),
+        deliveredAt: now,
+        reviewRequestedAt: now,
+      },
+      include: { delivery: true },
+    });
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: current.id,
+        status: "DELIVERED",
+        command: "AUTO_CLOSE",
+        actorType: "system",
+        actorUserId: null,
+        note: "Chiuso automaticamente: ancora aperto 12 ore dopo l'ordine",
+      },
+    });
+    if (current.delivery?.riderId) await syncRiderAvailability(tx, current.delivery.riderId);
+    return updated;
+  });
+  if (!order) return null;
+  await publish([`order:${order.publicId}`, "kitchen", "riders"], {
+    type: "order.updated",
+    orderId: order.id,
+    publicId: order.publicId,
+    status: order.status,
+    updatedAt: order.updatedAt.toISOString(),
+  });
+  // Cash marked as collected, coupon confirmed, loyalty points: as for any delivered order.
+  runAfter(() => afterDelivered(order.id));
+  return order;
+}
+
 /** Kitchen changes the promised preparation time after acceptance ("+5 min"). */
 export async function updatePrepTime(orderId: string, prepMinutes: number, ctx: CommandContext) {
   const order = await db.order.findUnique({ where: { id: orderId } });

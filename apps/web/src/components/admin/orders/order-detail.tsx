@@ -27,6 +27,7 @@ const COMMAND_LABEL: Record<string, string> = {
   START_PREPARING: "Preparazione iniziata",
   MARK_READY: "Pronto",
   ASSIGN_RIDER: "Rider assegnato",
+  AUTO_CLOSE: "Chiuso automaticamente",
   UNASSIGN_RIDER: "Rider rimosso",
   RIDER_TO_RESTAURANT: "Rider verso il locale",
   PICK_UP: "Ritirato dal rider",

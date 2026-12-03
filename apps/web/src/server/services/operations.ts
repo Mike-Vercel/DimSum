@@ -1,6 +1,12 @@
 import "server-only";
 import { runAfter } from "../background";
-import { endExpiredPauses, escalateWaitingOrders, openScheduledOrders, sendReviewRequests } from "./maintenance";
+import {
+  closeExpiredOrders,
+  endExpiredPauses,
+  escalateWaitingOrders,
+  openScheduledOrders,
+  sendReviewRequests,
+} from "./maintenance";
 import { expireUnpaidOrders } from "./payments";
 
 /**
@@ -8,14 +14,15 @@ import { expireUnpaidOrders } from "./payments";
  * review request e-mailed 5 minutes after delivery.
  */
 export async function runOperations(now = new Date()) {
-  const [opened, escalated, expired, reopened, reviews] = await Promise.all([
+  const [opened, escalated, expired, reopened, reviews, stale] = await Promise.all([
     openScheduledOrders(now),
     escalateWaitingOrders(now),
     expireUnpaidOrders(30),
     endExpiredPauses(now),
     sendReviewRequests(now),
+    closeExpiredOrders(now),
   ]);
-  return { opened, escalated, expired, reopened, reviews };
+  return { opened, escalated, expired, reopened, reviews, stale };
 }
 
 const EVERY_MS = 30_000;

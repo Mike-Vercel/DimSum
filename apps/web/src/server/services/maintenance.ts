@@ -129,6 +129,61 @@ export async function sendReviewRequests(now = new Date()): Promise<number> {
   return sent;
 }
 
+/** Orders still open this long after they were placed (or after their scheduled time) are closed. */
+export const ORDER_EXPIRY_HOURS = 12;
+
+const UNACCEPTED = ["PAID", "RECEIVED"] as const;
+const ACCEPTED_OPEN = [
+  "CONFIRMED",
+  "PREPARING",
+  "READY_FOR_PICKUP",
+  "RIDER_ASSIGNED",
+  "RIDER_TO_RESTAURANT",
+  "PICKED_UP",
+  "ON_THE_WAY",
+] as const;
+
+/**
+ * Orders left open 12 hours after the order (or its scheduled time) are closed automatically, so
+ * the kitchen and the lists never carry yesterday's orders:
+ *  - never accepted → cancelled "Scaduto: non accettato entro 12 ore" (no e-mail to the customer);
+ *  - accepted and never marked as delivered/picked up → closed as delivered (no review e-mail).
+ */
+export async function closeExpiredOrders(now = new Date()): Promise<{ cancelled: number; closed: number }> {
+  const cutoff = new Date(now.getTime() - ORDER_EXPIRY_HOURS * 3_600_000);
+  const orders = await db.order.findMany({
+    where: {
+      status: { in: [...UNACCEPTED, ...ACCEPTED_OPEN] },
+      placedAt: { lt: cutoff },
+      OR: [{ scheduledFor: null }, { scheduledFor: { lt: cutoff } }],
+    },
+    select: { id: true, status: true },
+    orderBy: { placedAt: "asc" },
+    take: 25,
+  });
+  let cancelled = 0;
+  let closed = 0;
+  const { closeExpiredOrder, runOrderCommand } = await import("./orders/commands");
+  for (const o of orders) {
+    try {
+      if ((UNACCEPTED as readonly string[]).includes(o.status)) {
+        await runOrderCommand(
+          o.id,
+          { type: "CANCEL", reason: `Scaduto: non accettato entro ${ORDER_EXPIRY_HOURS} ore` },
+          { actor: "system", userId: null, quiet: true },
+        );
+        cancelled++;
+      } else if (await closeExpiredOrder(o.id, now)) {
+        closed++;
+      }
+    } catch (error) {
+      // Another instance closed it a moment ago, or a transition is not allowed: next run.
+      logger.warn("expired order not closed", { error, orderId: o.id });
+    }
+  }
+  return { cancelled, closed };
+}
+
 /** "Blocca ordini per 30 minuti": reopen automatically when the time is up. */
 export async function endExpiredPauses(now = new Date()): Promise<boolean> {
   const { count } = await db.restaurantSettings.updateMany({
