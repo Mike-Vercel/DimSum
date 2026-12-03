@@ -116,13 +116,14 @@ export function readyForPickupEmail(brand: BrandContext, o: OrderEmailData): Ren
 }
 
 export function outForDeliveryEmail(brand: BrandContext, o: OrderEmailData): RenderedEmail {
-  const body = html`${h1(o.riderName ? `${o.riderName} sta arrivando` : "Il tuo ordine è in consegna")}
-  ${p(o.whenLabel ? `Arrivo previsto: ${o.whenLabel}. Segui il rider sulla mappa in tempo reale.` : "Segui il rider sulla mappa in tempo reale.")}
+  // The restaurant's name, never the rider's: whoever delivers, it is DIMSUM arriving.
+  const body = html`${h1(`${brand.restaurantName} sta arrivando`)}
+  ${p(o.whenLabel ? `Arrivo previsto: ${o.whenLabel}. Segui la consegna sulla mappa in tempo reale.` : "Segui la consegna sulla mappa in tempo reale.")}
   ${button("Segui la consegna", o.trackingUrl)}`;
   return finalize(
     "out_for_delivery",
     `Ordine #${o.number} in consegna`,
-    layout(brand, { preheader: "Il rider ha ritirato il tuo ordine", title: "In consegna", body }),
+    layout(brand, { preheader: `Il tuo ordine ${brand.restaurantName} è in viaggio`, title: "In consegna", body }),
   );
 }
 

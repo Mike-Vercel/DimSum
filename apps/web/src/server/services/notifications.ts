@@ -112,7 +112,8 @@ function customerMessage(
   extra: { refundCents?: number },
 ): CustomerMessage | null {
   const n = `#${o.displayNumber}`;
-  const rider = o.delivery?.rider?.displayName;
+  // The restaurant delivers, whoever drives: customers never see a rider's (or the owner's) name.
+  const by = "DIMSUM";
   switch (type) {
     case "ORDER_RECEIVED":
       return {
@@ -144,21 +145,19 @@ function customerMessage(
         : { title: "Ordine pronto", body: `L'ordine ${n} è pronto: il rider sta per ritirarlo.` };
     case "RIDER_ASSIGNED":
       return {
-        title: "Rider assegnato",
-        body: rider ? `${rider} consegnerà il tuo ordine ${n}.` : `Un rider consegnerà il tuo ordine ${n}.`,
+        title: "Consegna organizzata",
+        body: `${by} consegnerà il tuo ordine ${n}.`,
       };
     case "ORDER_PICKED_UP":
       return {
         title: "In consegna",
-        body: rider
-          ? `${rider} ha ritirato l'ordine ed è in viaggio verso di te.`
-          : `Il tuo ordine ${n} è in viaggio.`,
+        body: `Il tuo ordine ${n} è in viaggio verso di te con ${by}.`,
         email: outForDeliveryEmail,
       };
     case "RIDER_NEARBY":
       return {
-        title: "Il rider sta arrivando",
-        body: rider ? `${rider} è quasi da te: tieni d'occhio il citofono.` : "Il rider è quasi da te.",
+        title: `${by} sta arrivando`,
+        body: "Siamo quasi da te: tieni d'occhio il citofono.",
       };
     case "ORDER_DELIVERED":
       return {

@@ -187,8 +187,9 @@ export function toTrackingDTO(
             status: delivery?.status ?? "UNASSIGNED",
             rider: delivery?.rider
               ? {
-                  firstName: delivery.rider.displayName,
-                  avatarUrl: delivery.rider.avatarUrl,
+                  // Customers see the restaurant, not the person driving (often the owner).
+                  firstName: restaurant.name,
+                  avatarUrl: null,
                   vehicle: delivery.rider.vehicle,
                 }
               : null,
