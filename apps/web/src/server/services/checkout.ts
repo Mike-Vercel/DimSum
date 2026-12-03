@@ -345,7 +345,8 @@ export async function placeOrder(
             couponId: coupon.rule.id,
             orderId: created.id,
             userId: customer.userId,
-            customerEmail: customer.email!,
+            // Guests without e-mail (phone only) get automatic promotions too.
+            customerEmail: customer.email ?? null,
             discountCents: t.discountCents,
           },
         });

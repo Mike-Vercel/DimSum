@@ -484,7 +484,8 @@ export const printerInput = z
     copies: z.coerce.number().int().min(1).max(3).default(1),
     showPrices: z.boolean().default(false),
     autoPrint: z.boolean().default(true),
-    printCancellations: z.boolean().default(true),
+    // Off by default: a cancelled order prints nothing (no wasted paper).
+    printCancellations: z.boolean().default(false),
     categoryIds: z.array(uuid).max(100).default([]),
     fulfillmentTypes: z.array(fulfillmentType).max(2).default([]),
     statusCheck: z.boolean().default(true),

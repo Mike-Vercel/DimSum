@@ -82,7 +82,7 @@ function initialForm(printer: PrinterDTO | null, overview: PrintingOverviewDTO, 
     copies: 1,
     showPrices: false,
     autoPrint: true,
-    printCancellations: true,
+    printCancellations: false,
     categoryIds: [],
     fulfillmentTypes: [],
     statusCheck: true,
@@ -424,7 +424,7 @@ export function PrinterDialog({
             <Toggle
               label="Avvisa se un ordine viene annullato"
               hint="Stampa «ORDINE ANNULLATO» se la comanda era già uscita."
-              checked={form.printCancellations ?? true}
+              checked={form.printCancellations ?? false}
               onChange={(v) => set("printCancellations", v)}
             />
             <Toggle
