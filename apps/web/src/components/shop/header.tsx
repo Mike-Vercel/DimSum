@@ -1,7 +1,7 @@
 "use client";
 
 import { formatEuro } from "@dimsum/domain";
-import { ShoppingBag, UserRound } from "lucide-react";
+import { LayoutDashboard, ShoppingBag, UserRound } from "lucide-react";
 import { motion, useAnimate } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,6 +42,26 @@ function AccountButton({ className }: { className?: string }) {
       )}
     >
       <UserRound className="size-5" />
+    </Link>
+  );
+}
+
+/** Staff (owner, admins, kitchen): one click to the back office, also in the installed app. */
+function StaffShortcut({ compact = false }: { compact?: boolean }) {
+  const { data: session } = useSession();
+  const role = (session?.user as { role?: string } | undefined)?.role;
+  if (role !== "STAFF" && role !== "ADMIN" && role !== "SUPER_ADMIN") return null;
+  return (
+    <Link
+      href="/admin"
+      aria-label="Apri il gestionale"
+      className={cn(
+        "inline-flex h-10 tap items-center gap-2 rounded-full bg-ink-900 font-semibold text-white hover:bg-ink-800",
+        compact ? "w-10 justify-center" : "px-4 text-body-sm",
+      )}
+    >
+      <LayoutDashboard className="size-4.5" />
+      {compact ? null : "Gestionale"}
     </Link>
   );
 }
@@ -141,6 +161,7 @@ export function ShopHeader() {
         {/* Room for focus rings inside the clipping box (-m-1 p-1). */}
         <div className="-m-1 flex items-center gap-3 p-1">
           {/* The profile is in the bottom tab bar on phones: only search here, at the right edge. */}
+          <StaffShortcut compact />
           <SearchOverlayTrigger variant="icon" />
         </div>
       </div>
@@ -157,7 +178,9 @@ export function ShopHeader() {
               href={n.href}
               className={cn(
                 "rounded-full px-3 py-2 text-body-sm font-semibold whitespace-nowrap transition-colors hover:bg-surface",
-                (n.href === "/" ? pathname === "/" : pathname.startsWith(n.href)) ? "text-fg" : "text-fg-muted",
+                (n.href === "/" ? pathname === "/" : pathname.startsWith(n.href))
+                  ? "text-fg"
+                  : "text-fg-muted",
               )}
             >
               {n.label}
@@ -169,7 +192,9 @@ export function ShopHeader() {
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <SearchOverlayTrigger variant="icon" className="xl:hidden" />
           <SearchOverlayTrigger variant="field" className="hidden xl:flex" />
-          <AccountButton className="pwa-hidden" />
+          <StaffShortcut />
+          {/* Kept in the installed app too: on a computer there is no bottom tab bar. */}
+          <AccountButton />
           <CartButton />
         </div>
       </div>
