@@ -19,6 +19,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { api } from "@/lib/api";
 import { AdminPage, Panel, StatTile } from "../ui";
 import { TrackedLinks } from "./tracked-links";
+import { TrafficSources } from "./traffic-sources";
 
 type Range = "today" | "7d" | "30d";
 const RED = "#d82a1e";
@@ -134,50 +135,7 @@ export function AnalyticsView({
         </div>
 
         <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <Panel
-            title="Da dove arrivano"
-            description="Visite al sito e ordini per provenienza. Un ordine conta la provenienza degli ultimi 30 giorni di chi lo fa."
-          >
-            {data.traffic.length === 0 ? (
-              <p className="text-body-sm text-fg-muted">
-                Ancora nessuna visita registrata in questo periodo.
-              </p>
-            ) : (
-              <div className="-mx-1 overflow-x-auto">
-                <table className="w-full min-w-[560px] text-body-sm">
-                  <thead>
-                    <tr className="text-caption text-fg-muted">
-                      <th className="px-1 pb-2 text-left font-semibold">Provenienza</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Visite</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Persone</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Ordini</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Incasso</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Conversione</th>
-                      <th className="px-1 pb-2 text-right font-semibold">Nuovi clienti</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {data.traffic.map((r) => (
-                      <tr key={`${r.source}|${r.campaign ?? ""}`}>
-                        <td className="px-1 py-2">
-                          <span className="font-semibold">{r.label}</span>
-                          {r.campaign ? <span className="text-fg-muted"> · {r.campaign}</span> : null}
-                        </td>
-                        <td className="px-1 py-2 text-right tabular-nums">{r.visits}</td>
-                        <td className="px-1 py-2 text-right tabular-nums">{r.visitors}</td>
-                        <td className="px-1 py-2 text-right tabular-nums">{r.orders}</td>
-                        <td className="px-1 py-2 text-right tabular-nums">{formatEuro(r.revenueCents)}</td>
-                        <td className="px-1 py-2 text-right tabular-nums">
-                          {r.visitors ? pct(Math.min(1, r.orders / r.visitors)) : "—"}
-                        </td>
-                        <td className="px-1 py-2 text-right tabular-nums">{r.newCustomers}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
+          <TrafficSources rows={data.traffic} />
           <TrackedLinks siteUrl={siteUrl} />
         </div>
 

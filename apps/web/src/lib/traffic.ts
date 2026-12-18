@@ -60,6 +60,26 @@ export function inAppBrowser(userAgent: string): string | null {
   return null;
 }
 
+/** Operating system, to recognise the same phone when the order comes from another browser. */
+export function platformOf(userAgent: string): "ios" | "android" | "windows" | "mac" | "linux" | "other" {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return "ios";
+  if (/Android/i.test(userAgent)) return "android";
+  if (/Windows/i.test(userAgent)) return "windows";
+  if (/Macintosh|Mac OS X/i.test(userAgent)) return "mac";
+  if (/Linux|CrOS/i.test(userAgent)) return "linux";
+  return "other";
+}
+
+/** The four boxes of Statistiche: everything that is not poster, Instagram or TikTok is "Sito web". */
+export const TRAFFIC_GROUPS = ["qr", "instagram", "tiktok", "web"] as const;
+export type TrafficGroup = (typeof TRAFFIC_GROUPS)[number];
+export function groupOf(source: string): TrafficGroup {
+  return source === "qr" || source === "instagram" || source === "tiktok" ? source : "web";
+}
+
+/** Address mark kept inside the Instagram / TikTok browser, so "Apri in Chrome" keeps the source. */
+export const IN_APP_MARK = "da";
+
 export function deviceOf(userAgent: string): "mobile" | "tablet" | "desktop" {
   if (/iPad|Tablet/i.test(userAgent) || (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent)))
     return "tablet";

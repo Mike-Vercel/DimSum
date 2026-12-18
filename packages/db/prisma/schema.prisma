@@ -1550,9 +1550,15 @@ model SiteVisit {
   landingPath  String
   /// mobile | tablet | desktop
   device       String
+  /// ios | android | windows | mac | linux | other
+  platform     String?
+  /// Keyed hash of the IP address (not reversible), only to link an order placed from another
+  /// browser of the same phone to this visit. Erased after 3 days.
+  ipHash       String?
   createdAt    DateTime @default(now())
 
   @@index([createdAt])
   @@index([source, createdAt])
+  @@index([ipHash, createdAt])
   @@map("site_visits")
 }

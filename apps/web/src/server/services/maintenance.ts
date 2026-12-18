@@ -208,23 +208,38 @@ const DAY = 86_400_000;
  */
 export async function purgeExpiredData(now = new Date()): Promise<Record<string, number>> {
   const ago = (days: number) => new Date(now.getTime() - days * DAY);
-  const [riderLocations, idempotency, notifications, emails, tickets, verifications, pushSubs, geo, visits] =
-    await Promise.all([
-      db.riderLocation.deleteMany({ where: { recordedAt: { lt: ago(30) } } }),
-      db.idempotencyRecord.deleteMany({ where: { expiresAt: { lt: now } } }),
-      db.notification.deleteMany({ where: { createdAt: { lt: ago(365) } } }),
-      db.emailLog.deleteMany({ where: { createdAt: { lt: ago(365) } } }),
-      db.supportTicket.deleteMany({
-        where: { status: { in: ["RESOLVED", "CLOSED"] }, updatedAt: { lt: ago(730) } },
-      }),
-      db.verification.deleteMany({ where: { expiresAt: { lt: now } } }),
-      db.pushSubscription.deleteMany({
-        where: { OR: [{ failedAt: { not: null } }, { orderId: { not: null }, createdAt: { lt: ago(30) } }] },
-      }),
-      purgeGeoCache(),
-      // Visit statistics: about 13 months, enough to compare with the same month of last year.
-      db.siteVisit.deleteMany({ where: { createdAt: { lt: ago(395) } } }),
-    ]);
+  const [
+    riderLocations,
+    idempotency,
+    notifications,
+    emails,
+    tickets,
+    verifications,
+    pushSubs,
+    geo,
+    visits,
+    visitIps,
+  ] = await Promise.all([
+    db.riderLocation.deleteMany({ where: { recordedAt: { lt: ago(30) } } }),
+    db.idempotencyRecord.deleteMany({ where: { expiresAt: { lt: now } } }),
+    db.notification.deleteMany({ where: { createdAt: { lt: ago(365) } } }),
+    db.emailLog.deleteMany({ where: { createdAt: { lt: ago(365) } } }),
+    db.supportTicket.deleteMany({
+      where: { status: { in: ["RESOLVED", "CLOSED"] }, updatedAt: { lt: ago(730) } },
+    }),
+    db.verification.deleteMany({ where: { expiresAt: { lt: now } } }),
+    db.pushSubscription.deleteMany({
+      where: { OR: [{ failedAt: { not: null } }, { orderId: { not: null }, createdAt: { lt: ago(30) } }] },
+    }),
+    purgeGeoCache(),
+    // Visit statistics: about 13 months, enough to compare with the same month of last year.
+    db.siteVisit.deleteMany({ where: { createdAt: { lt: ago(395) } } }),
+    // The hashed network only links an order to the visit of the days before.
+    db.siteVisit.updateMany({
+      where: { ipHash: { not: null }, createdAt: { lt: ago(3) } },
+      data: { ipHash: null },
+    }),
+  ]);
   // Rate-limit windows are minutes long: anything older than a day is dead weight.
   const rateLimits =
     await db.$executeRaw`DELETE FROM "rate_limits" WHERE "lastRequest" < ${now.getTime() - DAY}`;
@@ -238,6 +253,7 @@ export async function purgeExpiredData(now = new Date()): Promise<Record<string,
     pushSubscriptions: pushSubs.count,
     geoCache: geo,
     siteVisits: visits.count,
+    siteVisitIps: visitIps.count,
     rateLimits,
   };
   logger.info("retention purge", result);

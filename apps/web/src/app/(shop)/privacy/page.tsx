@@ -81,8 +81,8 @@ export default async function PrivacyPage() {
           <li>
             <strong>Assistente virtuale Dim</strong> (facoltativo): i messaggi che scrivi nella chat, per
             risponderti. Non servono dati personali: evita di scrivere recapiti o dati sulla salute oltre a
-            quanto ti serve chiedere (ad esempio un&apos;allergia). La conversazione resta solo nella scheda del
-            browser e non la conserviamo sui nostri server.
+            quanto ti serve chiedere (ad esempio un&apos;allergia). La conversazione resta solo nella scheda
+            del browser e non la conserviamo sui nostri server.
           </li>
           <li>
             <strong>Notifiche</strong>: l&apos;identificativo tecnico del dispositivo per le notifiche push,
@@ -97,11 +97,17 @@ export default async function PrivacyPage() {
             accesso, per la sicurezza dell&apos;account; nei nostri registri anti-abuso l&apos;IP è conservato
             solo in forma cifrata non reversibile.
           </li>
+          <li>
+            <strong>Provenienza della visita</strong>: da dove arrivi sul sito (per esempio Instagram, TikTok
+            o la locandina), con tipo di dispositivo e sistema operativo. Per collegare un ordine alla visita
+            da cui è partito, anche se lo completi da un altro browser dello stesso telefono, usiamo per 3
+            giorni l&apos;indirizzo IP in forma cifrata non reversibile; poi viene cancellato.
+          </li>
         </ul>
         <p>
-          I dati dell&apos;ordine (nome, recapiti e, per la consegna, l&apos;indirizzo) sono necessari: senza non
-          possiamo preparare e consegnare l&apos;ordine. L&apos;account, il consenso alle offerte e le notifiche
-          sono facoltativi e puoi ordinare anche senza.
+          I dati dell&apos;ordine (nome, recapiti e, per la consegna, l&apos;indirizzo) sono necessari: senza
+          non possiamo preparare e consegnare l&apos;ordine. L&apos;account, il consenso alle offerte e le
+          notifiche sono facoltativi e puoi ordinare anche senza.
         </p>
       </LegalSection>
 
@@ -139,8 +145,8 @@ export default async function PrivacyPage() {
             </tr>
             <tr>
               <td>
-                E-mail di ringraziamento pochi minuti dopo la consegna, con l&apos;invito facoltativo a lasciare
-                una recensione
+                E-mail di ringraziamento pochi minuti dopo la consegna, con l&apos;invito facoltativo a
+                lasciare una recensione
               </td>
               <td>
                 Legittimo interesse (art. 6.1.f): puoi opporti in ogni momento rispondendo all&apos;e-mail o
@@ -149,11 +155,18 @@ export default async function PrivacyPage() {
             </tr>
             <tr>
               <td>Rispondere alle domande che fai all&apos;assistente virtuale Dim</td>
-              <td>Esecuzione di misure richieste da te (art. 6.1.b); per le allergie che scegli di indicare, il tuo consenso esplicito (art. 9.2.a)</td>
+              <td>
+                Esecuzione di misure richieste da te (art. 6.1.b); per le allergie che scegli di indicare, il
+                tuo consenso esplicito (art. 9.2.a)
+              </td>
             </tr>
             <tr>
               <td>Offerte e novità via e-mail o notifica</td>
               <td>Consenso, facoltativo e revocabile (art. 6.1.a)</td>
+            </tr>
+            <tr>
+              <td>Statistiche interne e aggregate su da dove arrivano visite e ordini</td>
+              <td>Legittimo interesse a capire quali canali funzionano (art. 6.1.f)</td>
             </tr>
             <tr>
               <td>Posizione del rider durante la consegna, per il cliente e la stima dei tempi</td>
@@ -181,8 +194,8 @@ export default async function PrivacyPage() {
           <li>{maps};</li>
           {e.ANTHROPIC_API_KEY ? (
             <li>
-              Anthropic PBC (Stati Uniti), per le risposte dell&apos;assistente virtuale Dim, solo con i messaggi
-              che scrivi nella chat;
+              Anthropic PBC (Stati Uniti), per le risposte dell&apos;assistente virtuale Dim, solo con i
+              messaggi che scrivi nella chat;
             </li>
           ) : null}
           {f.googleAuth ? <li>Google Ireland Ltd., se scegli di accedere con Google;</li> : null}
@@ -190,8 +203,8 @@ export default async function PrivacyPage() {
             <li>Apple Distribution International Ltd., se scegli di accedere con Apple;</li>
           ) : null}
           <li>
-            i servizi di notifica del tuo browser o sistema operativo (ad esempio Google, Apple o Mozilla), solo se
-            attivi le notifiche push;
+            i servizi di notifica del tuo browser o sistema operativo (ad esempio Google, Apple o Mozilla),
+            solo se attivi le notifiche push;
           </li>
           <li>
             i rider che effettuano la consegna, limitatamente a nome, telefono e indirizzo dell&apos;ordine
@@ -218,6 +231,10 @@ export default async function PrivacyPage() {
           <li>Account: finché non lo elimini (puoi farlo in ogni momento da “Privacy e dati”).</li>
           <li>Posizioni GPS dei rider: 30 giorni, poi cancellate automaticamente.</li>
           <li>Registri tecnici e di sicurezza: fino a 12 mesi.</li>
+          <li>
+            Statistiche sulle visite: circa 13 mesi; l&apos;indirizzo IP cifrato per collegare gli ordini: 3
+            giorni.
+          </li>
           <li>Consensi: per tutta la durata del trattamento e il tempo necessario a dimostrarli.</li>
           <li>Richieste di assistenza: fino a 24 mesi dalla chiusura.</li>
         </ul>

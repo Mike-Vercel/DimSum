@@ -3,7 +3,8 @@ import { AppError } from "@/server/errors";
 import { apiRoute } from "@/server/http";
 import { placeOrder } from "@/server/services/checkout";
 import { rememberPlacedOrder } from "@/server/services/orders/tracking";
-import { readAttribution } from "@/server/services/traffic";
+import { clientIp } from "@/server/security";
+import { resolveAttribution } from "@/server/services/traffic";
 
 /**
  * Places an order. Idempotent: the same Idempotency-Key always returns the same order, so double
@@ -19,7 +20,10 @@ export const POST = apiRoute(
     const result = await placeOrder(input, {
       viewer,
       userAgent: req.headers.get("user-agent"),
-      attribution: await readAttribution(),
+      attribution: await resolveAttribution({
+        userAgent: req.headers.get("user-agent"),
+        ip: clientIp(req.headers),
+      }),
     });
     await rememberPlacedOrder(result.publicId);
     return result;

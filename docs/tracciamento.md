@@ -1,7 +1,9 @@
 # Da dove arrivano i clienti
 
-Gestionale → **Statistiche** → «Da dove arrivano»: per ogni provenienza mostra visite, persone
-diverse, ordini, incasso, conversione (ordini / persone) e nuovi clienti nel periodo scelto.
+Gestionale → **Statistiche** → «Da dove arrivano» mostra quattro riquadri: **Locandina**,
+**Instagram**, **TikTok** e **Sito web**. «Sito web» raccoglie tutto il resto: diretto, Google,
+WhatsApp, Facebook e altri siti, con il dettaglio. Per ogni riquadro: visite, persone, ordini,
+incasso, conversione (ordini / persone), clienti nuovi ed eventuali campagne.
 
 ## Link da usare
 
@@ -32,7 +34,7 @@ Funzionamento:
 - `TrafficBeacon` (root layout) manda la prima pagina di ogni sessione a `POST /api/v1/visits`. La
   rimanda quando si apre un link tracciato. Non vengono contate le pagine di gestionale, rider e
   tracking.
-- Il server salva la visita in `site_visits` senza IP né dati personali. Usa due cookie di prima
+- Il server salva la visita in `site_visits`: niente IP in chiaro, nessun dato personale. Usa due cookie di prima
   parte:
   - `dimsum.vid`: codice casuale, 6 mesi;
   - `dimsum.src`: ultima provenienza diversa da «Diretto», 30 giorni.
@@ -40,8 +42,19 @@ Funzionamento:
 - Le visite si cancellano dopo circa 13 mesi (cron giornaliero, `purgeExpiredData`).
 - I cookie sono elencati nella cookie policy.
 
+## Ordine fatto da un altro browser (link aperto in Instagram, ordine da Chrome)
+
+L'ordine va comunque a chi ha portato la persona:
+
+1. Dentro il browser di Instagram o TikTok ogni indirizzo porta con sé `?da=instagram` o
+   `?da=tiktok`. Con «Apri in Chrome / nel browser» la provenienza passa al nuovo browser.
+2. Se l'ordine arriva senza provenienza, il server cerca una visita tracciata dello stesso telefono
+   negli ultimi 3 giorni: stessa rete (impronta HMAC dell'IP, non reversibile) e stesso sistema
+   (iOS, Android…). L'impronta resta salvata solo 3 giorni (cron giornaliero). La privacy policy
+   lo spiega.
+
 ## Limiti
 
-- Chi scansiona un QR vecchio che porta all'indirizzo semplice risulta «Diretto».
-- Chi apre il link nell'app di Instagram e poi ordina da Chrome è un'altra persona per il sito.
-  L'ordine risulta «Diretto», salvo che riapra da un link.
+- Chi scansiona un QR vecchio che porta all'indirizzo semplice risulta «Sito web».
+- Il collegamento per rete e telefono è una stima: chi nel frattempo cambia rete, per esempio
+  passa dal Wi-Fi ai dati, o ordina da un computer, risulta «Sito web».

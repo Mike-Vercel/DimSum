@@ -64,3 +64,18 @@ describe("where visitors come from", () => {
     expect(BOT_UA.test(IG)).toBe(false);
   });
 });
+
+describe("the four boxes of Statistiche", () => {
+  it("poster, Instagram and TikTok on their own, everything else is the website", async () => {
+    const { groupOf, platformOf } = await import("./traffic");
+    expect(
+      ["qr", "instagram", "tiktok", "direct", "google", "whatsapp", "facebook", "newsletter"].map(groupOf),
+    ).toEqual(["qr", "instagram", "tiktok", "web", "web", "web", "web", "web"]);
+    // The Instagram browser and Safari of the same iPhone are the same system.
+    expect(platformOf("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Instagram 345.0")).toBe("ios");
+    expect(
+      platformOf("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Version/17.5 Mobile Safari/604.1"),
+    ).toBe("ios");
+    expect(platformOf("Mozilla/5.0 (Linux; Android 10; K) Chrome/131 Mobile Safari/537.36")).toBe("android");
+  });
+});
