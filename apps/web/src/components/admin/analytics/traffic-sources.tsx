@@ -95,7 +95,8 @@ export function TrafficSources({ rows }: { rows: Row[] }) {
                     <li key={key} className="flex justify-between gap-3">
                       <span className="truncate">{name}</span>
                       <span className="shrink-0 text-fg-muted tabular-nums">
-                        {r.visits} visite · {r.orders} ordini · {formatEuro(r.revenueCents)}
+                        {r.visits} {r.visits === 1 ? "visita" : "visite"} · {r.orders}{" "}
+                        {r.orders === 1 ? "ordine" : "ordini"} · {formatEuro(r.revenueCents)}
                       </span>
                     </li>
                   ))}

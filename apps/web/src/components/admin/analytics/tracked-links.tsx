@@ -72,17 +72,14 @@ export function TrackedLinks({ siteUrl }: { siteUrl: string }) {
           const url = linkFor(l.path);
           const file = `dimsum-qr-${l.path.slice(1)}${name ? `-${name}` : ""}`;
           return (
-            <li
-              key={l.path}
-              className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0"
-            >
-              <div className="min-w-0 flex-1">
+            <li key={l.path} className="py-3 first:pt-0 last:pb-0">
+              <div className="min-w-0">
                 <p className="font-semibold">
                   {SOURCE_LABELS[l.source]} <span className="font-normal text-fg-muted">· {l.where}</span>
                 </p>
                 <p className="truncate font-mono text-body-sm">{url.replace(/^https?:\/\//, "")}</p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 <Button size="sm" variant="secondary" onClick={() => void copy(url)}>
                   <Copy className="size-4" /> Copia
                 </Button>
