@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Archivo } from "next/font/google";
+import { Suspense } from "react";
 import { INTRO_GATE_SCRIPT } from "@/components/intro/gate";
 import { Providers } from "@/components/providers";
 import { TrafficBeacon } from "@/components/traffic-beacon";
@@ -89,7 +90,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Vai al contenuto
         </a>
         <Providers>{children}</Providers>
-        <TrafficBeacon />
+        {/* Reads the current page: inside Suspense so it never blocks prerendering. */}
+        <Suspense fallback={null}>
+          <TrafficBeacon />
+        </Suspense>
       </body>
     </html>
   );
