@@ -27,6 +27,16 @@ const COOKIES: [string, string, string][] = [
     "Proteggono l'accesso con Google o Apple durante il login.",
     "Pochi minuti",
   ],
+  [
+    "dimsum.src",
+    "Ricorda da dove sei arrivato (per esempio Instagram, TikTok o la locandina), solo per le statistiche interne del ristorante.",
+    "30 giorni",
+  ],
+  [
+    "dimsum.vid",
+    "Codice casuale, senza dati personali, per contare quante persone diverse visitano il sito.",
+    "6 mesi",
+  ],
 ];
 
 const STORAGE: [string, string][] = [
@@ -53,8 +63,9 @@ export default function CookiePage() {
       intro={
         <p>
           Usiamo esclusivamente cookie e strumenti tecnici, necessari a far funzionare carrello, accesso e
-          ordini. Non usiamo cookie di profilazione, pubblicità o statistiche di terze parti: per questo non
-          ti chiediamo alcun consenso.
+          ordini. Contiamo, solo in forma aggregata e per uso interno, da dove arrivano le visite (per esempio
+          Instagram, TikTok o la locandina). Non usiamo cookie di profilazione, pubblicità o statistiche di
+          terze parti, e nessun dato viene condiviso: per questo non ti chiediamo alcun consenso.
         </p>
       }
     >

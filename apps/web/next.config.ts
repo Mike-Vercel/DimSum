@@ -85,6 +85,20 @@ const nextConfig: NextConfig = {
       { source: "/scopri", destination: "/", permanent: true },
       // The storefront's own home page is gone: the landing is the home, the app starts at the menu.
       { source: "/home", destination: "/", permanent: true },
+      // Tracked short links: Instagram and TikTok bios, QR code on the poster. /ig/<campagna> etc.
+      // add a campaign name. Not permanent, so the target can change. See docs/tracciamento.md.
+      ...[
+        ["ig", "instagram", "bio", "social"],
+        ["tt", "tiktok", "bio", "social"],
+        ["qr", "qr", "locandina", "locandina"],
+      ].flatMap(([path, utm, medium, campaignMedium]) => [
+        { source: `/${path}`, destination: `/?utm_source=${utm}&utm_medium=${medium}`, permanent: false },
+        {
+          source: `/${path}/:campaign`,
+          destination: `/?utm_source=${utm}&utm_medium=${campaignMedium}&utm_campaign=:campaign`,
+          permanent: false,
+        },
+      ]),
     ];
   },
   async headers() {

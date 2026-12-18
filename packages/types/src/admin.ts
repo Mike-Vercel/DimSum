@@ -280,6 +280,17 @@ export interface AnalyticsDTO {
     onTimeRate: number | null;
   };
   coupons: { code: string | null; name: string; redemptions: number; discountCents: Cents }[];
+  /** Where visits and orders come from (links /ig /tt /qr, Instagram/TikTok apps, other sites). */
+  traffic: {
+    source: string;
+    campaign: string | null;
+    label: string;
+    visits: number;
+    visitors: number;
+    orders: number;
+    revenueCents: Cents;
+    newCustomers: number;
+  }[];
 }
 
 /* ---------------------------------------------------------------- catalog */

@@ -5,13 +5,14 @@ import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/feedback";
 import { requireStaffPage } from "@/server/auth/session";
 import { getRestaurantConfig } from "@/server/services/restaurant";
+import { env } from "@/server/env";
 
 export const metadata: Metadata = { title: "Statistiche" };
 
 async function Content() {
   await requireStaffPage("/admin/statistiche", "analytics:read");
   const [analytics, config] = await Promise.all([getAnalytics("7d", {}), getRestaurantConfig()]);
-  return <AnalyticsView initial={analytics} timeZone={config.timezone} />;
+  return <AnalyticsView initial={analytics} timeZone={config.timezone} siteUrl={env().APP_URL} />;
 }
 
 export default function AnalyticsPage() {

@@ -690,6 +690,11 @@ model Order {
   fulfillmentType FulfillmentType
   paymentMethod   PaymentMethod
   source          String          @default("web")
+  /// Where the customer came from (instagram, tiktok, qr, google, direct…): attribution cookie, last 30 days.
+  trafficSource   String?
+  trafficCampaign String?
+  /// Random id of the browser (dimsum.vid cookie): links the order to its visits. No personal data.
+  visitorId       String?
 
   customerName  String
   /// Optional for guests (no e-mail: no e-mail updates, push and tracking page only).
@@ -1528,4 +1533,26 @@ model PrintJob {
   @@index([printerId, createdAt])
   @@index([orderId])
   @@map("print_jobs")
+}
+
+/// First page of a visit to the public site, for Statistiche → "Da dove arrivano". No personal data:
+/// visitorId is a random cookie id. Kept about 13 months (daily purge).
+model SiteVisit {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  visitorId    String
+  /// instagram, tiktok, qr, facebook, google, whatsapp, other, direct, or a custom utm_source.
+  source       String
+  medium       String?
+  campaign     String?
+  referrerHost String?
+  /// instagram | tiktok | facebook when opened inside that app's browser.
+  inApp        String?
+  landingPath  String
+  /// mobile | tablet | desktop
+  device       String
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([source, createdAt])
+  @@map("site_visits")
 }

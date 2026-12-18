@@ -5,6 +5,7 @@ import { db, Prisma } from "../../db";
 import { computeServiceStatus, loadLiveLoad, loadRestaurantConfig } from "../restaurant";
 import { adminOrderInclude, REAL_ORDER, toAdminListItem } from "./orders";
 import { dayStart, reportRange, type RangeKey } from "./time";
+import { sourceLabel } from "@/lib/traffic";
 
 /** Revenue never includes tips: they belong to the riders and are accounted separately. */
 const SOLD: Prisma.OrderWhereInput = { AND: [REAL_ORDER, { status: { notIn: ["CANCELLED", "REFUNDED"] } }] };
@@ -183,6 +184,8 @@ export async function getAnalytics(
     cancelled,
     customers,
     times,
+    visits,
+    trafficOrders,
   ] = await Promise.all([
     db.$queryRaw<{ orders: number; revenue: number; discounts: number; tips: number }[]>`
       SELECT COUNT(*)::int AS orders, COALESCE(SUM(o."totalCents" - o."tipCents"), 0)::int AS revenue,
@@ -242,7 +245,48 @@ export async function getAnalytics(
       SELECT (SELECT COUNT(*) FROM buyers)::int AS customers,
              (SELECT COUNT(*) FROM buyers b JOIN firsts f ON f.email = b.email WHERE f.first_at >= ${from})::int AS new_customers`,
     timings(from, to),
+    db.$queryRaw<{ source: string; campaign: string | null; visits: number; visitors: number }[]>`
+      SELECT v.source, v.campaign, COUNT(*)::int AS visits, COUNT(DISTINCT v."visitorId")::int AS visitors
+      FROM site_visits v WHERE v."createdAt" >= ${from} AND v."createdAt" < ${to} GROUP BY 1, 2`,
+    db.$queryRaw<
+      { source: string; campaign: string | null; orders: number; revenue: number; new_customers: number }[]
+    >`
+      SELECT COALESCE(o."trafficSource", 'direct') AS source, o."trafficCampaign" AS campaign,
+             COUNT(*)::int AS orders, COALESCE(SUM(o."totalCents" - o."tipCents"), 0)::int AS revenue,
+             (COUNT(*) FILTER (WHERE o."customerEmail" IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM orders p WHERE lower(p."customerEmail") = lower(o."customerEmail")
+                 AND p."placedAt" < o."placedAt" AND p.status::text NOT IN ('PENDING_PAYMENT', 'CANCELLED', 'REFUNDED'))))::int AS new_customers
+      FROM orders o WHERE ${window} AND ${sold} GROUP BY 1, 2`,
   ]);
+
+  // One row per source (and campaign): visits from site_visits, orders from the attribution cookie.
+  const traffic = new Map<string, AnalyticsDTO["traffic"][number]>();
+  const trafficRow = (source: string, campaign: string | null) => {
+    const key = `${source}|${campaign ?? ""}`;
+    let row = traffic.get(key);
+    if (!row) {
+      row = {
+        source,
+        campaign,
+        label: sourceLabel(source),
+        visits: 0,
+        visitors: 0,
+        orders: 0,
+        revenueCents: 0,
+        newCustomers: 0,
+      };
+      traffic.set(key, row);
+    }
+    return row;
+  };
+  for (const v of visits)
+    Object.assign(trafficRow(v.source, v.campaign), { visits: v.visits, visitors: v.visitors });
+  for (const o of trafficOrders)
+    Object.assign(trafficRow(o.source, o.campaign), {
+      orders: o.orders,
+      revenueCents: o.revenue,
+      newCustomers: o.new_customers,
+    });
 
   const t = totals[0] ?? { orders: 0, revenue: 0, discounts: 0, tips: 0 };
   // Fill missing days so charts show gaps as zero, not as missing points.
@@ -302,5 +346,6 @@ export async function getAnalytics(
       redemptions: c.redemptions,
       discountCents: c.discount,
     })),
+    traffic: [...traffic.values()].sort((a, b) => b.orders - a.orders || b.visits - a.visits),
   };
 }

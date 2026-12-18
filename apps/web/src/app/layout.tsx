@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Archivo } from "next/font/google";
 import { INTRO_GATE_SCRIPT } from "@/components/intro/gate";
 import { Providers } from "@/components/providers";
+import { TrafficBeacon } from "@/components/traffic-beacon";
 import { resolveAppUrl } from "@/lib/app-url";
 import "@/styles/globals.css";
 
@@ -88,6 +89,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Vai al contenuto
         </a>
         <Providers>{children}</Providers>
+        <TrafficBeacon />
       </body>
     </html>
   );

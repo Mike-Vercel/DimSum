@@ -3,6 +3,7 @@ import { AppError } from "@/server/errors";
 import { apiRoute } from "@/server/http";
 import { placeOrder } from "@/server/services/checkout";
 import { rememberPlacedOrder } from "@/server/services/orders/tracking";
+import { readAttribution } from "@/server/services/traffic";
 
 /**
  * Places an order. Idempotent: the same Idempotency-Key always returns the same order, so double
@@ -15,7 +16,11 @@ export const POST = apiRoute(
     const header = req.headers.get("idempotency-key");
     if (header && header !== input.idempotencyKey)
       throw new AppError("BAD_REQUEST", "Chiave di idempotenza non coerente.");
-    const result = await placeOrder(input, { viewer, userAgent: req.headers.get("user-agent") });
+    const result = await placeOrder(input, {
+      viewer,
+      userAgent: req.headers.get("user-agent"),
+      attribution: await readAttribution(),
+    });
     await rememberPlacedOrder(result.publicId);
     return result;
   },

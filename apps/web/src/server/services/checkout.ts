@@ -12,6 +12,7 @@ import { recordConsents } from "./consents";
 import { runOrderCommand } from "./orders/commands";
 import { quoteCart } from "./quote";
 import { loadRestaurantConfig, type RestaurantConfig } from "./restaurant";
+import type { Attribution } from "./traffic";
 
 const BLOCKER_ERRORS: [CheckoutBlocker, AppError["code"], string][] = [
   ["EMPTY_CART", "CART_INVALID", "Il carrello è vuoto."],
@@ -80,7 +81,7 @@ function assertPaymentMethod(input: CheckoutRequest, config: RestaurantConfig) {
  */
 export async function placeOrder(
   input: CheckoutRequest,
-  ctx: { viewer: Viewer | null; userAgent: string | null },
+  ctx: { viewer: Viewer | null; userAgent: string | null; attribution?: Attribution },
 ): Promise<CheckoutResultDTO> {
   const existing = await db.order.findUnique({
     where: { idempotencyKey: input.idempotencyKey },
@@ -252,6 +253,9 @@ export async function placeOrder(
           fulfillmentType: input.fulfillmentType,
           paymentMethod: input.paymentMethod,
           source: input.source,
+          trafficSource: ctx.attribution?.trafficSource ?? null,
+          trafficCampaign: ctx.attribution?.trafficCampaign ?? null,
+          visitorId: ctx.attribution?.visitorId ?? null,
           customerName: input.customer.name,
           customerEmail: customer.email,
           customerPhone: input.customer.phone,
