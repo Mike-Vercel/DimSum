@@ -103,6 +103,47 @@ export async function queueCancelledOrder(tx: Tx, orderId: string): Promise<stri
 }
 
 /**
+ * The restaurant changed the dishes of an accepted order (Modifica ordine):
+ * - tickets not printed yet print the corrected order anyway;
+ * - stations that already printed it get "ORDINE MODIFICATO" when the change touches their
+ *   categories;
+ * - a station that takes the order only now (a new category) gets its first ticket.
+ */
+export async function queueModifiedOrder(
+  tx: Tx,
+  orderId: string,
+  changeId: string,
+  categoryIds: Set<string>,
+): Promise<string[]> {
+  const fresh = await queueAcceptedOrder(tx, orderId);
+  const printed = await tx.printJob.findMany({
+    where: {
+      orderId,
+      kind: { in: ["ORDER_AUTO", "ORDER_REPRINT", "ORDER_MODIFIED"] },
+      status: { in: ["PRINTED", "PRINTING"] },
+      printer: { isEnabled: true, agentId: { not: null } },
+    },
+    distinct: ["printerId"],
+    select: { printerId: true, printer: { select: { agentId: true, categoryIds: true, copies: true } } },
+  });
+  const targets = printed.filter(
+    (j) => j.printer.categoryIds.length === 0 || j.printer.categoryIds.some((c) => categoryIds.has(c)),
+  );
+  if (targets.length)
+    await tx.printJob.createMany({
+      data: targets.map((j) => ({
+        printerId: j.printerId,
+        orderId,
+        kind: "ORDER_MODIFIED" as const,
+        dedupeKey: `modified:${changeId}:${j.printerId}`,
+        copies: j.printer.copies,
+      })),
+      skipDuplicates: true,
+    });
+  return [...new Set([...fresh, ...targets.map((j) => j.printer.agentId!)])];
+}
+
+/**
  * Prints an order again: on one printer, or on the printers that printed it (or would have),
  * falling back to every active printer when none did.
  */

@@ -163,6 +163,7 @@ export const NotificationType = {
   LOYALTY: "LOYALTY",
   SUPPORT_REPLY: "SUPPORT_REPLY",
   SUPPORT_REQUEST: "SUPPORT_REQUEST",
+  ORDER_UPDATED: "ORDER_UPDATED",
 } as const;
 export type NotificationType = (typeof NotificationType)[keyof typeof NotificationType];
 
@@ -284,6 +285,7 @@ export const PrintJobKind = {
   ORDER_AUTO: "ORDER_AUTO",
   ORDER_REPRINT: "ORDER_REPRINT",
   ORDER_CANCELLED: "ORDER_CANCELLED",
+  ORDER_MODIFIED: "ORDER_MODIFIED",
   TEST: "TEST",
 } as const;
 export type PrintJobKind = (typeof PrintJobKind)[keyof typeof PrintJobKind];

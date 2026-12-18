@@ -163,6 +163,8 @@ enum NotificationType {
   LOYALTY
   SUPPORT_REPLY
   SUPPORT_REQUEST
+  /// The restaurant changed the dishes of the order (Modifica ordine).
+  ORDER_UPDATED
 }
 
 enum ConsentType {
@@ -274,6 +276,8 @@ enum PrintJobKind {
   ORDER_REPRINT
   /// The order was cancelled after its ticket had been printed.
   ORDER_CANCELLED
+  /// "ORDINE MODIFICATO": stations that already printed an order whose dishes changed.
+  ORDER_MODIFIED
   TEST
 }
 

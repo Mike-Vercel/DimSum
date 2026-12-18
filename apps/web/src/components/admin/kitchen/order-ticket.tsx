@@ -29,7 +29,8 @@ export type TicketAction =
   | { type: "command"; command: "START_PREPARING" | "MARK_READY" | "UNASSIGN_RIDER" | "PICK_UP" | "DELIVER" }
   | { type: "delay"; minutes: number }
   | { type: "retime" }
-  | { type: "reprint" };
+  | { type: "reprint" }
+  | { type: "edit" };
 
 const DELIVERY_STATUS: Record<string, string> = {
   ASSIGNED: "assegnato",
@@ -268,6 +269,9 @@ export function OrderTicket({
                   <MenuItem href={`tel:${order.customerPhone}`}>
                     Chiama {order.customerName.split(" ")[0]}
                   </MenuItem>
+                ) : null}
+                {["RECEIVED", "CONFIRMED", "PREPARING"].includes(order.status) ? (
+                  <MenuItem onSelect={() => onAction({ type: "edit" })}>Modifica ordine</MenuItem>
                 ) : null}
                 {order.confirmedAt && !order.readyAt ? (
                   <>

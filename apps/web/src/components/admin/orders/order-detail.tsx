@@ -3,7 +3,7 @@
 import { ORDER_STATUS_LABELS, formatEuro } from "@dimsum/domain";
 import type { AdminOrderDetailDTO, AdminRiderDTO, KitchenOrderDTO } from "@dimsum/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink, Mail, MapPin, Phone, RotateCcw } from "lucide-react";
+import { ArrowLeft, ExternalLink, Mail, MapPin, Pencil, Phone, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Map } from "@/components/maps/map";
@@ -15,6 +15,7 @@ import { useOrderCommand } from "@/lib/admin/orders";
 import { formatOrderDate } from "@/lib/dates";
 import { useRealtime } from "@/lib/realtime";
 import { AcceptDialog, ReasonDialog, RiderPicker } from "../kitchen/dialogs";
+import { EditOrderDialog } from "./edit-order-dialog";
 import { OrderPrints } from "../printing/order-prints";
 import { CollectionBadge, ConfirmDialog, FulfillmentBadge, KeyValue, OrderStatusBadge, Panel } from "../ui";
 
@@ -36,7 +37,10 @@ const COMMAND_LABEL: Record<string, string> = {
   CANCEL: "Annullato",
   REFUND_FULL: "Rimborsato",
   UPDATE_PREP_TIME: "Tempo di preparazione aggiornato",
+  EDIT_ITEMS: "Ordine modificato",
 };
+
+const EDITABLE: KitchenOrderDTO["status"][] = ["RECEIVED", "CONFIRMED", "PREPARING"];
 
 const ACTOR_LABEL: Record<string, string> = {
   customer: "Cliente",
@@ -123,11 +127,13 @@ export function OrderDetail({
   riders,
   timeZone,
   canRefund,
+  canEdit,
 }: {
   initial: AdminOrderDetailDTO;
   riders: AdminRiderDTO[];
   timeZone: string;
   canRefund: boolean;
+  canEdit: boolean;
 }) {
   const qc = useQueryClient();
   const { data: order = initial } = useQuery({
@@ -142,6 +148,7 @@ export function OrderDetail({
   });
   const command = useOrderCommand();
   const [dialog, setDialog] = useState<null | "accept" | "reject" | "cancel" | "rider" | "refund">(null);
+  const [editing, setEditing] = useState(false);
   const has = (c: string) => order.commands.includes(c as KitchenOrderDTO["commands"][number]);
   const run = (input: Parameters<typeof command.mutate>[0]["input"]) =>
     command.mutate({ orderId: order.id, input }, { onSuccess: () => setDialog(null) });
@@ -206,6 +213,11 @@ export function OrderDetail({
         {has("DELIVER") ? (
           <Button variant="secondary" loading={command.isPending} onClick={() => run({ command: "DELIVER" })}>
             {order.fulfillmentType === "DELIVERY" ? "Segna consegnato" : "Ritirato dal cliente"}
+          </Button>
+        ) : null}
+        {canEdit && EDITABLE.includes(order.status) ? (
+          <Button variant="secondary" onClick={() => setEditing(true)}>
+            <Pencil className="size-4" /> Modifica ordine
           </Button>
         ) : null}
         {has("CANCEL") && order.status !== "RECEIVED" ? (
@@ -313,6 +325,15 @@ export function OrderDetail({
                       · {h.actorName ?? ACTOR_LABEL[h.actorType] ?? h.actorType}
                     </span>
                     {h.note ? <span className="block text-fg-muted">“{h.note}”</span> : null}
+                    {h.changes?.length ? (
+                      <span className="mt-0.5 block space-y-0.5 text-fg-muted">
+                        {h.changes.map((c, i) => (
+                          <span key={i} className="block tabular-nums">
+                            {c}
+                          </span>
+                        ))}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="hidden text-caption text-fg-subtle sm:block">
                     {ORDER_STATUS_LABELS[h.status]}
@@ -554,6 +575,7 @@ export function OrderDetail({
         onClose={() => setDialog(null)}
         onAssign={(riderId) => run({ command: "ASSIGN_RIDER", riderId })}
       />
+      <EditOrderDialog orderId={order.id} open={editing} onOpenChange={setEditing} />
       {dialog === "refund" ? <RefundDialog order={order} open onClose={() => setDialog(null)} /> : null}
     </div>
   );

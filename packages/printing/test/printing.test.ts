@@ -4,6 +4,7 @@ import {
   columnsFor,
   encodeText,
   layout,
+  modifiedTicket,
   orderTicket,
   printerModel,
   renderEscPos,
@@ -241,6 +242,23 @@ describe("order ticket", () => {
     const text = renderText(cancellationTicket(order, ctx, "Cliente non raggiungibile"), opts);
     expect(text).toContain("O R D I N E   A N N U L L A T O");
     expect(text).toContain("Motivo: Cliente non raggiungibile");
+  });
+
+  it("prints modified orders: changes on top, then the corrected comanda", () => {
+    const changes = ["- 1x Ravioli al vapore", "+ 1x Gyoza"];
+    const text = renderText(modifiedTicket(order, ctx, changes, "Ravioli finiti, sentito il cliente"), opts);
+    expect(text).toContain("O R D I N E   M O D I F I C A T O");
+    expect(text).toContain("- 1x Ravioli al vapore");
+    expect(text).toContain("Motivo: Ravioli finiti, sentito il cliente");
+    expect(text).toContain("Sostituisce la comanda precedente.");
+    expect(text).toContain("1x  Birra Tsingtao");
+    // A station left with nothing to prepare is told so.
+    const empty = renderText(
+      modifiedTicket(order, { ...ctx, categoryIds: ["cat-desserts"] }, changes, null),
+      opts,
+    );
+    expect(empty).toContain("Per questa postazione non c");
+    expect(empty).not.toContain("Motivo:");
   });
 });
 

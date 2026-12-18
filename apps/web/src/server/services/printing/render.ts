@@ -3,6 +3,7 @@ import {
   CODE_PAGES,
   cancellationTicket,
   columnsFor,
+  modifiedTicket,
   orderTicket,
   printerModel,
   renderEscPos,
@@ -145,6 +146,15 @@ export async function ticketFor(
   if (job.kind === "ORDER_CANCELLED") {
     return cancellationTicket(ticket, ctx, order.cancellationReason ?? order.statusHistory[0]?.note ?? null);
   }
+  if (job.kind === "ORDER_MODIFIED") {
+    const change = await db.orderStatusHistory.findFirst({
+      where: { orderId: order.id, command: "EDIT_ITEMS" },
+      orderBy: { createdAt: "desc" },
+      select: { metadata: true, note: true },
+    });
+    const changes = (change?.metadata as { changes?: string[] } | null)?.changes ?? [];
+    return modifiedTicket(ticket, ctx, changes, change?.note ?? null);
+  }
   return orderTicket(ticket, ctx);
 }
 
@@ -156,7 +166,10 @@ export async function renderJob(
   const doc = await ticketFor(job, printer);
   if (!doc) return null;
   const profile = printerProfile(printer);
-  const copies = job.kind === "ORDER_AUTO" || job.kind === "ORDER_REPRINT" ? job.copies : 1;
+  const copies =
+    job.kind === "ORDER_AUTO" || job.kind === "ORDER_REPRINT" || job.kind === "ORDER_MODIFIED"
+      ? job.copies
+      : 1;
   if (profile.model.format === "fpmate") {
     const json = renderFpMate(doc, { columns: profile.columns, codePage: profile.codePage }, copies);
     return Buffer.from(json, "utf8").toString("base64");

@@ -351,6 +351,46 @@ export function cancellationTicket(
   return { blocks };
 }
 
+/**
+ * Sent to the stations that already printed an order whose dishes the restaurant then changed
+ * (Modifica ordine): what changed on top, then the corrected comanda for this station.
+ */
+export function modifiedTicket(
+  order: TicketOrder,
+  ctx: TicketContext,
+  changes: string[],
+  note: string | null,
+): TicketDocument {
+  const banner: Block[] = [
+    { kind: "text", text: ctx.station.toUpperCase(), align: "center", bold: true },
+    { kind: "text", text: "ORDINE MODIFICATO", align: "center", bold: true, size: "big", invert: true },
+    { kind: "text", text: `#${order.number}`, align: "center", bold: true, size: "big" },
+    ...changes.map((c): Block => ({ kind: "text", text: c, bold: true, size: "tall" })),
+  ];
+  if (note) banner.push({ kind: "text", text: `Motivo: ${note}` });
+  banner.push(
+    { kind: "text", text: "Sostituisce la comanda precedente.", align: "center", bold: true },
+    { kind: "rule" },
+  );
+  const full = orderTicket(order, ctx);
+  if (full) return { blocks: [...banner, { kind: "feed", lines: 1 }, ...full.blocks] };
+  // Everything this station had was removed.
+  return {
+    blocks: [
+      ...banner,
+      {
+        kind: "text",
+        text: "Per questa postazione non c'è più niente da preparare.",
+        align: "center",
+        bold: true,
+      },
+      { kind: "feed", lines: 1 },
+      { kind: "text", text: `${ctx.restaurantName} · ${time(ctx.printedAt, ctx.timeZone)}`, align: "center" },
+      { kind: "cut" },
+    ],
+  };
+}
+
 export interface TestTicketInfo {
   restaurantName: string;
   printerName: string;

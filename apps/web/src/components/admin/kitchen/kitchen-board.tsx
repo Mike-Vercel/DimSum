@@ -22,6 +22,7 @@ import { cn } from "@/lib/cn";
 import { enablePush, pushState } from "@/lib/push";
 import { PauseControl } from "../pause-control";
 import { AcceptDialog, ReasonDialog, RiderPicker } from "./dialogs";
+import { EditOrderDialog } from "../orders/edit-order-dialog";
 import { ItemDialog } from "./item-dialog";
 import { OrderTicket, type TicketAction } from "./order-ticket";
 
@@ -100,6 +101,7 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
   const [reason, setReason] = useState<{ order: KitchenOrderDTO; mode: "reject" | "cancel" } | null>(null);
   const [assigning, setAssigning] = useState<KitchenOrderDTO | null>(null);
   const [retiming, setRetiming] = useState<KitchenOrderDTO | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [openItem, setOpenItem] = useState<KitchenItemDTO | null>(null);
   const [openState, setOpenState] = useState<Record<string, boolean> | null>(null);
   const stored = useSyncExternalStore(
@@ -223,6 +225,9 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
         break;
       case "command":
         command.mutate({ orderId: order.id, input: { command: a.command } });
+        break;
+      case "edit":
+        setEditingId(order.id);
         break;
       case "reprint":
         // A copy marked "RISTAMPA" on the printers that printed the order.
@@ -478,6 +483,9 @@ export function KitchenBoard({ initial, timeZone }: { initial: KitchenBoardDTO; 
         </button>
       ) : null}
 
+      {editingId ? (
+        <EditOrderDialog key={editingId} orderId={editingId} open onOpenChange={() => setEditingId(null)} />
+      ) : null}
       <ItemDialog item={openItem} onClose={() => setOpenItem(null)} />
       <AcceptDialog
         key={`accept-${accepting?.id ?? "none"}`}

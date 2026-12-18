@@ -109,7 +109,7 @@ interface CustomerMessage {
 function customerMessage(
   type: NotificationType,
   o: Order,
-  extra: { refundCents?: number },
+  extra: { refundCents?: number; reason?: string | null },
 ): CustomerMessage | null {
   const n = `#${o.displayNumber}`;
   // The restaurant delivers, whoever drives: customers never see a rider's (or the owner's) name.
@@ -171,6 +171,11 @@ function customerMessage(
         title: "Ordine annullato",
         body: `L'ordine ${n} è stato annullato.`,
         email: orderCancelledEmail,
+      };
+    case "ORDER_UPDATED":
+      return {
+        title: "Ordine modificato",
+        body: `Abbiamo aggiornato l'ordine ${n}${extra.reason ? `: ${extra.reason}` : "."}`,
       };
     case "REFUND_ISSUED":
       return {

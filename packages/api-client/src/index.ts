@@ -74,6 +74,7 @@ import type {
   modifierGroupInput,
   openingHoursInput,
   orderCommandRequest,
+  orderEditRequest,
   pauseOrdersInput,
   productInput,
   refundRequest,
@@ -349,6 +350,9 @@ export function createApiClient(options: ApiClientOptions) {
           request<AdminOrderDetailDTO>("GET", `/admin/orders/${id}`, undefined, { signal }),
         command: (id: string, input: z.input<typeof orderCommandRequest>) =>
           request<AdminOrderDetailDTO>("POST", `/admin/orders/${id}/commands`, input),
+        /** Modifica ordine: change dishes and quantities (received or accepted orders). */
+        edit: (id: string, input: z.input<typeof orderEditRequest>) =>
+          request<AdminOrderDetailDTO>("PUT", `/admin/orders/${id}/items`, input),
         refund: (id: string, input: z.input<typeof refundRequest>) =>
           request<AdminOrderDetailDTO>("POST", `/admin/orders/${id}/refunds`, input),
         /** Where the order's tickets were printed. */

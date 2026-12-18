@@ -264,6 +264,14 @@ export async function listAdminOrders(
   };
 }
 
+/** Lines changed by "Modifica ordine", stored in the history row metadata. */
+function historyChanges(metadata: unknown): { changes?: string[] } {
+  const changes = (metadata as { changes?: unknown } | null)?.changes;
+  return Array.isArray(changes) && changes.every((c) => typeof c === "string")
+    ? { changes: changes as string[] }
+    : {};
+}
+
 export async function getAdminOrder(orderId: string, now = new Date()): Promise<AdminOrderDetailDTO> {
   const [o, config] = await Promise.all([
     db.order.findUnique({
@@ -307,6 +315,7 @@ export async function getAdminOrder(orderId: string, now = new Date()): Promise<
 
   return {
     ...toKitchenOrder(o, { escalationMinutes: config.acceptanceEscalationMinutes, now }),
+    updatedAt: o.updatedAt.toISOString(),
     customerEmail: o.customerEmail,
     customerUserId: o.userId,
     address:
@@ -390,6 +399,7 @@ export async function getAdminOrder(orderId: string, now = new Date()): Promise<
       actorType: h.actorType,
       actorName: h.actorUserId ? (actorName.get(h.actorUserId) ?? null) : null,
       note: h.note,
+      ...historyChanges(h.metadata),
       createdAt: h.createdAt.toISOString(),
     })),
     riderLocation: live

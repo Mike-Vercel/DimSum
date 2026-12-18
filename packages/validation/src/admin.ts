@@ -40,6 +40,29 @@ const productTag = z.enum([
 
 /* ---------------------------------------------------------------- orders */
 
+/** Modifica ordine: new quantity of every dish (0 = removed), replacements, products now sold out. */
+export const orderEditRequest = z.object({
+  keep: z.array(z.object({ itemId: uuid, quantity: z.number().int().min(0).max(30) })).max(100),
+  add: z
+    .array(
+      z.object({
+        productId: uuid,
+        variantId: uuid.nullable().default(null),
+        quantity: z.number().int().min(1).max(30),
+        modifiers: z
+          .array(z.object({ modifierId: uuid, quantity: z.number().int().min(1).max(10) }))
+          .max(30)
+          .default([]),
+        notes: optionalText(200),
+      }),
+    )
+    .max(30)
+    .default([]),
+  soldOut: z.array(uuid).max(30).default([]),
+  note: optionalText(300),
+  expectedUpdatedAt: isoDateTime,
+});
+
 export const orderCommandRequest = z.discriminatedUnion("command", [
   z.object({ command: z.literal("CONFIRM"), prepMinutes: z.number().int().min(1).max(240) }),
   z.object({ command: z.literal("REJECT"), reason: z.string().trim().min(3).max(300) }),

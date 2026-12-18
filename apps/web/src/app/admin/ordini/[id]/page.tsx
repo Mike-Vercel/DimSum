@@ -29,6 +29,7 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
       riders={riders}
       timeZone={config.timezone}
       canRefund={can(viewer.role, "orders:refund")}
+      canEdit={can(viewer.role, "orders:manage")}
     />
   );
 }

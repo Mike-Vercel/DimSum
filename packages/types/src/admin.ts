@@ -174,10 +174,14 @@ export interface AdminOrderHistoryDTO {
   actorType: string;
   actorName: string | null;
   note: string | null;
+  /** Modifica ordine: what changed ("- 1x Ravioli", "+ 1x Gyoza"). */
+  changes?: string[];
   createdAt: ISODateString;
 }
 
 export interface AdminOrderDetailDTO extends KitchenOrderDTO {
+  /** Last change: Modifica ordine sends it back so nobody overwrites a newer version. */
+  updatedAt: ISODateString;
   customerEmail: string | null;
   customerUserId: string | null;
   address: {
