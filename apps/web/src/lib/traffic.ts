@@ -71,7 +71,7 @@ export function platformOf(userAgent: string): "ios" | "android" | "windows" | "
 }
 
 /** The four boxes of Statistiche: everything that is not poster, Instagram or TikTok is "Sito web". */
-export const TRAFFIC_GROUPS = ["qr", "instagram", "tiktok", "web"] as const;
+export const TRAFFIC_GROUPS = ["tiktok", "instagram", "qr", "web"] as const;
 export type TrafficGroup = (typeof TRAFFIC_GROUPS)[number];
 export function groupOf(source: string): TrafficGroup {
   return source === "qr" || source === "instagram" || source === "tiktok" ? source : "web";
