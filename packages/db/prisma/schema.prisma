@@ -1434,6 +1434,8 @@ model PrintAgent {
   /// Last characters of the key, to recognise it.
   tokenHint  String
   lastSeenAt DateTime?
+  /// Owners were told it stopped answering during service (cleared, with a notice, when it is back).
+  offlineAlertAt DateTime?
   /// When the service started (it stays fully awake for a while after a restart).
   startedAt  DateTime?
   version    String?

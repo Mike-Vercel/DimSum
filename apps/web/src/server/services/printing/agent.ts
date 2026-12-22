@@ -6,6 +6,7 @@ import type { PrintAgent, Printer, PrinterStatus } from "@dimsum/db";
 import { z } from "zod";
 import { db } from "../../db";
 import { audit } from "../../audit";
+import { env } from "../../env";
 import { AppError } from "../../errors";
 import { logger } from "../../logger";
 import { hub, publish } from "../../realtime/bus";
@@ -27,7 +28,7 @@ import { renderJob } from "./render";
 
 export const AGENT_TOKEN_PREFIX = "dps_";
 /** Version of public/stampa/dimsum-stampa.mjs: installed copies update themselves to it. */
-export const PRINT_AGENT_VERSION = "1.4.0";
+export const PRINT_AGENT_VERSION = "1.5.0";
 /**
  * First version whose self-update works: older copies failed the syntax check of the download
  * and fetched it again at every contact. They are not offered updates (they must be reinstalled).
@@ -600,6 +601,8 @@ export async function syncAgent(agent: PrintAgent, input: SyncInput, signal: Abo
 
   return {
     agent: { id: agent.id, name: agent.name },
+    /** Address of the back office: the «DIMSUM Gestionale» icon on the computer opens it. */
+    appUrl: env().APP_URL,
     ...(canSelfUpdate(input.agent.version) ? { latestVersion: PRINT_AGENT_VERSION } : {}),
     scan: scanNow,
     /** Check every printer now and report all their states ("Controllo stampanti…"). */

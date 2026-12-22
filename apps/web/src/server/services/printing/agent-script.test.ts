@@ -13,6 +13,8 @@ const agent: Record<string, any> = await import(/* @vite-ignore */ script);
 const {
   Service,
   VERSION,
+  GESTIONALE_ICON_PS,
+  pngToIco,
   classifyAsb,
   networkBlocks,
   parseFpMateResponse,
@@ -502,6 +504,37 @@ describe("print service: printers that change address", () => {
       expect(svc.body({ claim: false, wait: false }).agent.checked).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("«DIMSUM Gestionale» icon", () => {
+  it("wraps the app PNG in a Windows icon", () => {
+    const png = Buffer.alloc(40);
+    png.writeUInt32BE(0x89504e47, 0);
+    png.writeUInt32BE(192, 16);
+    png.writeUInt32BE(192, 20);
+    const ico: Buffer = pngToIco(png);
+    expect(ico.readUInt16LE(2)).toBe(1);
+    expect(ico.readUInt8(6)).toBe(192);
+    expect(ico.readUInt32LE(14)).toBe(png.length);
+    expect(ico.subarray(22).equals(png)).toBe(true);
+    expect(() => pngToIco(Buffer.from("not a png at all, really not"))).toThrow();
+  });
+
+  it("opens the back office in an app window and only removes browser-app copies", () => {
+    expect(GESTIONALE_ICON_PS).toContain('"--app=$url"');
+    expect(GESTIONALE_ICON_PS).toContain("chrome_proxy.exe");
+    expect(GESTIONALE_ICON_PS).not.toContain("${");
+  });
+
+  it("does not touch the desktop unless the Windows service asks", () => {
+    const dir = nodeFs.mkdtempSync(path.join(nodeOs.tmpdir(), "dimsum-icon-"));
+    try {
+      const svc = new Service({ server: "http://127.0.0.1:9", token: "dps_test" }, dir);
+      expect(svc.gestionaleIcon).toBe(false);
+    } finally {
+      nodeFs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

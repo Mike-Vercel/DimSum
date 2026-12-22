@@ -15,6 +15,9 @@
  *   node dimsum-stampa.mjs avvia                          avvia il servizio in questa finestra
  *   node dimsum-stampa.mjs disinstalla                    toglie l'avvio automatico
  *
+ * Su Windows crea anche l'icona «DIMSUM Gestionale» (desktop, menu Start, avvio di Windows), che apre
+ * il gestionale nella sua finestra senza dipendere dall'app installata nel browser.
+ *
  * Nessuna dipendenza esterna: serve solo Node.js 18 o successivo.
  */
 import { execFile, spawn } from "node:child_process";
@@ -26,7 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "1.4.0";
+export const VERSION = "1.5.0";
 const SCRIPT = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = "dimsum-stampa.mjs";
 const TASK_NAME = "DIMSUM Stampa";
@@ -652,6 +655,9 @@ export class Service {
     this.scanning = false;
     /** No new self-update attempt before this time (after a failed one). */
     this.updateRetryAt = 0;
+    /** Set by the Windows service: the «DIMSUM Gestionale» icon is (re)created after the first contact. */
+    this.gestionaleIcon = false;
+    this.gestionaleIconDone = false;
     /** Network card of each printer (printer id → { mac, host }), kept across restarts. */
     this.macFile = path.join(dir, "printers-mac.json");
     this.macs = new Map();
@@ -791,6 +797,12 @@ export class Service {
     }
     this.lastSync = new Date();
     this.lastError = null;
+    if (this.gestionaleIcon && !this.gestionaleIconDone) {
+      this.gestionaleIconDone = true;
+      ensureGestionaleIcon(this.dir, response.appUrl || this.config.server).catch((error) =>
+        log("WARN", `Icona «DIMSUM Gestionale» non creata: ${error.message}`),
+      );
+    }
     for (const job of response.jobs ?? []) this.enqueue(job);
     if (response.next?.mode) this.mode = response.next.mode;
     if (response.latestVersion) void this.maybeUpdate(response.latestVersion);
@@ -1349,6 +1361,113 @@ function writeShortcuts(dir, script) {
   }
 }
 
+/* ================================================================== «DIMSUM Gestionale» icon */
+
+const GESTIONALE_NAME = "DIMSUM Gestionale";
+
+/** Windows folders shared by every user: desktop, Start menu, programs opened at sign-in. */
+function commonShortcutDirs() {
+  const programs = path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs");
+  return [path.join(process.env.PUBLIC || "C:\\Users\\Public", "Desktop"), programs, path.join(programs, "StartUp")];
+}
+
+/** A Windows icon (.ico) holding the PNG as it is (supported since Windows Vista). */
+export function pngToIco(png) {
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) throw new Error("immagine non PNG");
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const head = Buffer.alloc(22);
+  head.writeUInt16LE(1, 2); // icon
+  head.writeUInt16LE(1, 4); // one image
+  head.writeUInt8(width >= 256 ? 0 : width, 6);
+  head.writeUInt8(height >= 256 ? 0 : height, 7);
+  head.writeUInt16LE(1, 10); // planes
+  head.writeUInt16LE(32, 12); // bits per pixel
+  head.writeUInt32LE(png.length, 14);
+  head.writeUInt32LE(22, 18);
+  return Buffer.concat([head, png]);
+}
+
+/**
+ * Creates the shortcuts with the system browser in "app" mode (its own window, like the installed
+ * app, same sign-in as Chrome). Chrome first, then Edge (always on Windows 10/11), else a web link.
+ * Copies of the browser-installed app with the same name are removed: one icon, the one that works.
+ */
+export const GESTIONALE_ICON_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$url = $env:DIMSUM_URL
+$ico = $env:DIMSUM_ICO
+$name = $env:DIMSUM_NAME
+$users = Split-Path $env:PUBLIC
+$pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+$candidates = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "$pf86\Google\Chrome\Application\chrome.exe")
+$candidates += @(Get-ChildItem -Path "$users\*\AppData\Local\Google\Chrome\Application\chrome.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$candidates += @("$pf86\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+$browser = $null
+foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c)) { $browser = $c; break } }
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in ($env:DIMSUM_DIRS -split '\|')) {
+  New-Item -ItemType Directory -Force -Path $folder | Out-Null
+  $lnkPath = Join-Path $folder "$name.lnk"
+  $urlPath = Join-Path $folder "$name.url"
+  if ($browser) {
+    $lnk = $shell.CreateShortcut($lnkPath)
+    $lnk.TargetPath = $browser
+    $lnk.Arguments = "--app=$url"
+    $lnk.WorkingDirectory = Split-Path $browser
+    $lnk.Description = 'Apri il gestionale DIMSUM'
+    if ($ico) { $lnk.IconLocation = "$ico,0" } else { $lnk.IconLocation = "$browser,0" }
+    $lnk.Save()
+    Remove-Item -LiteralPath $urlPath -Force -ErrorAction SilentlyContinue
+  } else {
+    $lines = @('[InternetShortcut]', "URL=$url")
+    if ($ico) { $lines += "IconFile=$ico"; $lines += 'IconIndex=0' }
+    Set-Content -LiteralPath $urlPath -Value $lines -Encoding ASCII
+    Remove-Item -LiteralPath $lnkPath -Force -ErrorAction SilentlyContinue
+  }
+}
+$removed = 0
+foreach ($copy in @(Get-ChildItem -Path "$users\*\Desktop\$name.lnk", "$users\*\OneDrive*\Desktop\$name.lnk" -ErrorAction SilentlyContinue)) {
+  try { $target = $shell.CreateShortcut($copy.FullName).TargetPath } catch { continue }
+  if ($target -like '*\chrome_proxy.exe' -or $target -like '*\msedge_proxy.exe') { Remove-Item -LiteralPath $copy.FullName -Force; $removed++ }
+}
+if ($browser) { $how = Split-Path $browser -Leaf } else { $how = 'link web' }
+Write-Output "apre con $how, copie rimosse: $removed"
+`;
+
+async function ensureGestionaleIcon(dir, appUrl) {
+  const base = new URL(appUrl);
+  const icon = path.join(dir, "gestionale.ico");
+  try {
+    const res = await fetch(new URL("/icons/app-192.png", base), { signal: AbortSignal.timeout(SHORT_TIMEOUT_MS) });
+    if (res.ok) fs.writeFileSync(icon, pngToIco(Buffer.from(await res.arrayBuffer())));
+  } catch {
+    /* the browser's own icon is used instead */
+  }
+  const result = await run(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(GESTIONALE_ICON_PS, "utf16le").toString("base64")],
+    {
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        DIMSUM_URL: new URL("/admin", base).href,
+        DIMSUM_ICO: fs.existsSync(icon) ? icon : "",
+        DIMSUM_NAME: GESTIONALE_NAME,
+        DIMSUM_DIRS: commonShortcutDirs().join("|"),
+      },
+    },
+  );
+  if (!result.ok) throw new Error(result.stderr.trim() || result.error?.message || "PowerShell non riuscito");
+  log("INFO", `Icona «${GESTIONALE_NAME}» pronta su desktop, menu Start e avvio di Windows (${result.stdout.trim()}).`);
+}
+
+function removeGestionaleIcon() {
+  for (const dir of commonShortcutDirs())
+    for (const ext of [".lnk", ".url"]) fs.rmSync(path.join(dir, GESTIONALE_NAME + ext), { force: true });
+}
+
 async function installWindows(dir, script) {
   const xml = `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -1468,6 +1587,8 @@ async function install(args) {
   }
   console.log("");
   console.log("Installato e avviato. DIMSUM Stampa partirà da solo a ogni accensione del computer.");
+  if (process.platform === "win32")
+    console.log(`Tra pochi secondi compare sul desktop l'icona «${GESTIONALE_NAME}»: apre il gestionale (e si apre da sola all'accensione).`);
   console.log(`Cartella: ${dir}`);
   console.log(`Stato delle stampanti: http://localhost:${DEFAULT_STATUS_PORT}`);
   console.log("Ora torna nel gestionale (Stampanti) e premi «Stampa di prova».");
@@ -1478,6 +1599,11 @@ async function uninstall() {
     await run("schtasks", ["/End", "/TN", TASK_NAME]);
     const r = await run("schtasks", ["/Delete", "/TN", TASK_NAME, "/F"]);
     console.log(r.ok ? "Avvio automatico rimosso." : `Nessuna attività da rimuovere (${r.stderr.trim()}).`);
+    try {
+      removeGestionaleIcon();
+    } catch {
+      /* icons only */
+    }
   } else if (process.platform === "linux") {
     await run("systemctl", ["disable", "--now", SYSTEMD_UNIT]);
     fs.rmSync(`/etc/systemd/system/${SYSTEMD_UNIT}.service`, { force: true });
@@ -1724,6 +1850,7 @@ async function runService() {
   // Left behind by the failed self-updates of versions up to 1.2.0.
   fs.rmSync(`${SCRIPT}.new`, { force: true });
   const service = new Service(config, dir);
+  service.gestionaleIcon = process.platform === "win32" && config.iconaGestionale !== false;
   const stop = async () => {
     log("INFO", "Arresto…");
     await service.stop();
